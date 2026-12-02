@@ -1,112 +1,225 @@
-import { ListTree, PanelRight } from "lucide-react";
-import type { PlanCardModel } from "./plan-card.js";
-import { PlanCard } from "./plan-card.js";
+import { useState } from "react";
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  Circle,
+  MessageSquare,
+  Plus
+} from "lucide-react";
+import { MarkdownDocPane } from "./markdown-doc-pane.js";
+import {
+  formatPlanMarkdown,
+  planMarkdownFileName,
+  type PlanCardModel,
+  type PlanCardTask
+} from "./plan-card.js";
+import { cn } from "@/lib/utils";
+
+function planTitle(plan: PlanCardModel): string {
+  const first = plan.sections?.[0]?.title?.trim();
+  if (first) return first;
+  return plan.goal;
+}
+
+function planDescription(plan: PlanCardModel): string {
+  const first = plan.sections?.[0]?.body?.trim();
+  if (first) return first;
+  if (plan.sections && plan.sections.length > 1) {
+    return plan.sections
+      .slice(1)
+      .map((s) => s.body)
+      .join(" ");
+  }
+  return plan.goal;
+}
+
 export function PlanChatSection(props: {
   plan: PlanCardModel;
   onOpenInPanel?: () => void;
-  onForceSend?: () => void;
   onBuild?: () => void | Promise<void>;
 }) {
-  const { plan, onOpenInPanel, onForceSend, onBuild } = props;
-  const done = plan.tasks.filter((t) => t.status === "completed").length;
-  const active =
-    plan.tasks.find((t) => t.status === "running" || t.status === "waiting") ??
-    null;
-  const canBuild = plan.status === "planned" && Boolean(onBuild);
+  const { plan, onOpenInPanel, onBuild } = props;
+  const [building, setBuilding] = useState(false);
+
+  const canBuild = Boolean(onBuild);
+  const isBuilding =
+    building ||
+    (!canBuild && (plan.status === "running" || plan.status === "waiting"));
   return (
     <section
-      aria-label="Execution plan"
-      className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-sm"
+      aria-label="Created Plan"
+      className="rounded-xl border border-border bg-card px-4 py-3 text-sm shadow-sm"
     >
-      <header className="mb-1.5 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <ListTree className="size-3.5 shrink-0 text-muted-foreground" />
-          <h2 className="font-medium text-foreground">Plan</h2>
-          <span className="truncate text-xs text-muted-foreground">
-            {plan.status}
-            {plan.tasks.length > 0 ? ` · ${done}/${plan.tasks.length}` : ""}
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {canBuild ? (
+      <p className="text-[11px] font-medium tracking-wide text-muted-foreground">
+        Created Plan
+      </p>
+      <h2 className="mt-1 text-base font-semibold text-foreground">
+        {planTitle(plan)}
+      </h2>
+      <p className="mt-1.5 line-clamp-4 text-sm leading-relaxed text-muted-foreground">
+        {planDescription(plan)}
+      </p>
+      <div className="mt-3 flex items-center justify-end gap-3">
+        {onOpenInPanel ? (
+          <button
+            type="button"
+            onClick={onOpenInPanel}
+            className="text-sm text-muted-foreground hover:text-foreground"
+          >
+            View Plan
+          </button>
+        ) : null}
+        {canBuild || isBuilding ? (
+          <div className="inline-flex overflow-hidden rounded-lg">
             <button
               type="button"
-              onClick={() => void onBuild?.()}
-              className="inline-flex items-center rounded-md border border-foreground/20 bg-foreground px-2 py-1 text-xs font-medium text-background hover:opacity-90"
+              disabled={!canBuild || building}
+              onClick={() => {
+                if (!onBuild || building) return;
+                setBuilding(true);
+                void Promise.resolve(onBuild())
+                  .catch((err) => {
+                    console.error("[plan] Build Now failed", err);
+                  })
+                  .finally(() => {
+                    setBuilding(false);
+                  });
+              }}
+              className="inline-flex items-center gap-2 bg-[#e8b48a] px-3 py-1.5 text-sm font-medium text-neutral-900 disabled:opacity-60"
             >
-              Build
+              {isBuilding ? "Building..." : "Build Now"}
+              {!isBuilding ? (
+                <kbd className="text-[11px] font-normal opacity-80">⌘↵</kbd>
+              ) : null}
             </button>
-          ) : null}
-          {onOpenInPanel ? (
-            <button
-              type="button"
-              onClick={onOpenInPanel}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground hover:bg-muted"
+            <span
+              aria-hidden
+              className="inline-flex items-center border-l border-black/15 bg-[#e8b48a] px-1.5 text-neutral-900"
             >
-              <PanelRight className="size-3.5" />
-              Open in panel
-            </button>
-          ) : null}
-        </div>
-      </header>
-      <p className="mb-1.5 line-clamp-2 text-muted-foreground">{plan.goal}</p>
-      {canBuild ? (
-        <p className="mb-1.5 text-xs text-muted-foreground">
-          Waiting for Build — plan will not run until you start it.
-        </p>
-      ) : null}
-      {active ? (
-        <p className="mb-1.5 text-xs text-muted-foreground">
-          Now: <span className="text-foreground">{active.description}</span>
-        </p>
-      ) : null}
-      {plan.queuedFollowUp ? (
-        <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2 py-1 text-xs">
-          <span className="truncate text-muted-foreground">
-            Queued: {plan.queuedFollowUp.text}
-          </span>
-          {onForceSend ? (
-            <button
-              type="button"
-              className="shrink-0 rounded border px-2 py-0.5 hover:bg-muted"
-              onClick={onForceSend}
-            >
-              Send now
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+              <ChevronDown className="size-3.5 opacity-80" />
+            </span>
+          </div>
+        ) : null}
+      </div>
     </section>
   );
 }
 
-export function PlanPanel(props: {
-  plan: PlanCardModel | null;
-  sessionId?: string;
-  onForceSend?: () => void;
-  onBuild?: () => void | Promise<void>;
-  onHumanAnswer?: (input: {
-    taskId: string;
-    decision: "approve" | "reject" | "skip";
-    payload?: unknown;
-  }) => void | Promise<void>;
-}) {
-  if (!props.plan) {
+function TodoCheckbox({ done }: { done: boolean }) {
+  return done ? (
+    <span
+      aria-hidden
+      className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-emerald-500/60 bg-emerald-500/15"
+    >
+      <Check className="size-2.5 text-emerald-600 dark:text-emerald-400" />
+    </span>
+  ) : (
+    <Circle className="mt-0.5 size-4 shrink-0 text-muted-foreground/70" />
+  );
+}
+
+function PlanTodoRow({ task }: { task: PlanCardTask }) {
+  const done = task.status === "completed";
+  return (
+    <li
+      className="flex items-start gap-2.5 px-3 py-2 hover:bg-muted/40"
+      data-task-status={task.status}
+    >
+      <TodoCheckbox done={done} />
+      <span
+        className={cn(
+          "min-w-0 flex-1 text-sm leading-snug text-foreground",
+          done && "text-muted-foreground line-through"
+        )}
+      >
+        {task.description}
+      </span>
+      <Bot
+        aria-hidden
+        className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/60"
+      />
+    </li>
+  );
+}
+
+function SectionHeader(props: { title: string; onNew?: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2 px-3 py-2">
+      <h3 className="text-sm font-medium text-foreground">{props.title}</h3>
+      <button
+        type="button"
+        disabled={!props.onNew}
+        onClick={() => props.onNew?.()}
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+      >
+        <Plus className="size-3" />
+        New
+      </button>
+    </div>
+  );
+}
+
+export function PlanSideSections(props: { plan: PlanCardModel }) {
+  const { plan } = props;
+  const n = plan.tasks.length;
+  const todoLabel = n === 1 ? "1 To-do" : `${n} To-dos`;
+  return (
+    <div aria-label="Plan sections" className="bg-background">
+      <SectionHeader title={todoLabel} />
+      {n === 0 ? (
+        <p className="px-3 pb-3 text-xs text-muted-foreground">No tasks yet.</p>
+      ) : (
+        <ul className="border-t border-border/60">
+          {plan.tasks.map((task) => (
+            <PlanTodoRow key={task.id} task={task} />
+          ))}
+        </ul>
+      )}
+      <div className="border-t border-border/60">
+        <SectionHeader title="Referenced by 1 Agent" />
+        <div className="flex items-start gap-2.5 px-3 pb-3">
+          <MessageSquare className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+          <p className="min-w-0 text-sm leading-snug text-foreground">
+            <span className="font-medium">{planTitle(plan)}</span>
+            <span className="text-muted-foreground">
+              {" "}
+              · Agent · {n} todo{n === 1 ? "" : "s"} assigned
+            </span>
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PlanPanel(props: { plan: PlanCardModel | null }) {
+  const plan = props.plan;
+  const baseMarkdown = plan
+    ? plan.markdown?.trim()
+      ? plan.markdown
+      : formatPlanMarkdown(plan)
+    : "";
+  const [draft, setDraft] = useState(baseMarkdown);
+  const [seenMarkdown, setSeenMarkdown] = useState(baseMarkdown);
+  if (baseMarkdown !== seenMarkdown) {
+    setSeenMarkdown(baseMarkdown);
+    setDraft(baseMarkdown);
+  }
+  if (!plan) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
         No active plan for this session.
       </div>
     );
   }
+  const fileName = plan.slug?.trim() || planMarkdownFileName(plan);
   return (
-    <div className="h-full overflow-y-auto p-4">
-      <PlanCard
-        plan={props.plan}
-        sessionId={props.sessionId}
-        onForceSend={props.onForceSend}
-        onBuild={props.onBuild}
-        onHumanAnswer={props.onHumanAnswer}
-      />
-    </div>
+    <MarkdownDocPane
+      pathLabel={`.forge/plans/${fileName}`}
+      markdown={draft}
+      onMarkdownChange={setDraft}
+      footer={<PlanSideSections plan={plan} />}
+    />
   );
 }

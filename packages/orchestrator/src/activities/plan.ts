@@ -1,11 +1,10 @@
 import {
   PLAN_SSE_EVENTS,
-  chatToolCatalogIds,
   type WorkflowPlanDraft,
   type WorkflowPlanSnapshot
 } from "@forge/core";
 import { api, appendChunk, loadChatMessages } from "./chatApi.js";
-import { executeNamedTool } from "../tools.js";
+import { publishedTaskFromRow } from "./planPublishedTask.js";
 import { formatPlannerChatExcerpt } from "./planningGateRun.js";
 export {
   DEFAULT_GATE_MAX_OUTPUT_TOKENS,
@@ -102,9 +101,11 @@ export async function persistPlan(input: {
   turnId: string;
   workflowId: string;
   goal: string;
+  slug?: string;
   status?: string;
   version?: number;
   replanCount?: number;
+
   snapshot?: WorkflowPlanSnapshot | Record<string, unknown> | null;
   workingMs?: number;
   llmTokens?: number;
@@ -112,9 +113,10 @@ export async function persistPlan(input: {
   budgetStopReason?: string | null;
   queuedFollowUp?: Record<string, unknown> | null;
 }): Promise<{ plan: Record<string, unknown> }> {
+  const { snapshot: _drop, ...rest } = input;
   const res = await api(`/internal/workflow/plans`, {
     method: "POST",
-    body: JSON.stringify(input)
+    body: JSON.stringify({ ...rest, snapshot: null })
   });
   return (await res.json()) as { plan: Record<string, unknown> };
 }
@@ -148,6 +150,7 @@ export async function persistPlanTasks(input: {
     dependencies?: string[];
     status?: string;
     idempotent?: boolean;
+    requiresApproval?: boolean;
     input?: unknown;
     inputSchema?: Record<string, unknown>;
     outputSchema?: Record<string, unknown>;
@@ -165,6 +168,61 @@ export async function persistPlanTasks(input: {
     }
   );
   return (await res.json()) as { tasks: unknown[] };
+}
+
+export async function openTaskAttempt(input: {
+  planId: string;
+  version: number;
+  taskId: string;
+  attempt: number;
+  status?: string;
+  input?: unknown;
+  startedAt?: string;
+}): Promise<{ attempt: Record<string, unknown> }> {
+  const res = await api(
+    `/internal/workflow/plans/${encodeURIComponent(input.planId)}/tasks/${encodeURIComponent(input.taskId)}/attempts`,
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        version: input.version,
+        attempt: input.attempt,
+        status: input.status ?? "running",
+        ...(input.input !== undefined ? { input: input.input } : {}),
+        ...(input.startedAt ? { startedAt: input.startedAt } : {})
+      })
+    }
+  );
+  return (await res.json()) as { attempt: Record<string, unknown> };
+}
+
+export async function closeTaskAttempt(input: {
+  planId: string;
+  version: number;
+  taskId: string;
+  attempt: number;
+  status: string;
+  failureKind?: string | null;
+  output?: unknown;
+  error?: string | null;
+  finishedAt?: string;
+}): Promise<{ attempt: Record<string, unknown> | null }> {
+  const res = await api(
+    `/internal/workflow/plans/${encodeURIComponent(input.planId)}/tasks/${encodeURIComponent(input.taskId)}/attempts/${encodeURIComponent(String(input.attempt))}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({
+        version: input.version,
+        status: input.status,
+        ...(input.failureKind !== undefined
+          ? { failureKind: input.failureKind }
+          : {}),
+        ...(input.output !== undefined ? { output: input.output } : {}),
+        ...(input.error !== undefined ? { error: input.error } : {}),
+        finishedAt: input.finishedAt ?? new Date().toISOString()
+      })
+    }
+  );
+  return (await res.json()) as { attempt: Record<string, unknown> | null };
 }
 
 export async function appendPlanChunk(input: {
@@ -188,6 +246,30 @@ export async function publishPlanSnapshot(input: {
     eventType: PLAN_SSE_EVENTS.planPublished,
     payload: { plan: input.snapshot }
   });
+}
+
+export async function writePlanMarkdownFile(input: {
+  sessionId: string;
+  goal: string;
+  markdown: string;
+  planId?: string;
+  slug?: string;
+}): Promise<{ slug: string; relativePath: string; currentPath: string }> {
+  const res = await api(`/internal/workflow/plans/markdown-file`, {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      body.error || `writePlanMarkdownFile failed: ${res.status}`
+    );
+  }
+  return (await res.json()) as {
+    slug: string;
+    relativePath: string;
+    currentPath: string;
+  };
 }
 
 export async function publishTaskUpdated(input: {
@@ -244,39 +326,65 @@ export async function getPlanBudget(input: { planId: string }): Promise<{
   };
 }
 
-export async function executeDirectTool(input: {
-  sessionId: string;
-  turnId: string;
-  toolName: string;
-  args?: Record<string, unknown>;
-  agentMode?: string | null;
-}): Promise<{
-  success: boolean;
-  output: string;
-  error?: string;
-  unknownTool?: boolean;
+export async function loadPublishedPlan(input: { planId: string }): Promise<{
+  planId: string;
+  goal: string;
+  version: number;
+  replanCount: number;
+  status: string;
+  sections?: Array<{ title: string; body: string }>;
+  tasks: Array<{
+    id: string;
+    description: string;
+    executor: "agent" | "tool" | "human";
+    dependencies: string[];
+    status: string;
+    idempotent: boolean;
+    requiresApproval: boolean;
+    attemptCount: number;
+    waitReason: unknown;
+    error?: string | null;
+    failureKind?: string | null;
+    isolation?: "inline" | "child";
+    rationale?: string;
+    inputSchema?: Record<string, unknown>;
+    outputSchema?: Record<string, unknown>;
+    inputMappings?: unknown[];
+    input?: unknown;
+  }>;
 }> {
-  const known = new Set(chatToolCatalogIds());
-  if (!known.has(input.toolName)) {
-    return {
-      success: false,
-      output: "",
-      error: `unknown tool: ${input.toolName}`,
-      unknownTool: true
-    };
+  const res = await api(
+    `/internal/workflow/plans/${encodeURIComponent(input.planId)}`
+  );
+  if (!res.ok) {
+    throw new Error(`loadPublishedPlan failed: ${res.status}`);
   }
-  const result = await executeNamedTool({
-    sessionId: input.sessionId,
-    toolName: input.toolName,
-    args: input.args ?? {},
-    turnId: input.turnId,
-    agentMode: input.agentMode
-  });
+  const body = (await res.json()) as {
+    plan: {
+      id: string;
+      goal: string;
+      version: number;
+      replanCount?: number;
+      status: string;
+      sections?: Array<{ title: string; body: string }>;
+      markdown?: string;
+      snapshot?: {
+        sections?: Array<{ title: string; body: string }>;
+      } | null;
+    };
+    tasks: Array<Record<string, unknown>>;
+  };
+
+  const sections = body.plan.sections?.length
+    ? body.plan.sections
+    : body.plan.snapshot?.sections;
   return {
-    success: result.success,
-    output: result.output,
-    ...(result.success
-      ? {}
-      : { error: result.output || `tool ${input.toolName} failed` })
+    planId: body.plan.id,
+    goal: body.plan.goal,
+    version: body.plan.version,
+    replanCount: Number(body.plan.replanCount ?? 0),
+    status: body.plan.status,
+    ...(sections?.length ? { sections } : {}),
+    tasks: body.tasks.map((t) => publishedTaskFromRow(t))
   };
 }

@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   handleEmptyInFlight,
-  launchReadyTasks,
   serializeAgentStarts
 } from "./agentPlanLaunch.js";
+import { launchReadyTasks } from "./agentPlanDispatch.js";
 import type { PlanRunContext } from "./agentPlanTypes.js";
 
 describe("agentPlanLaunch", () => {

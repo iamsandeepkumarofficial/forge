@@ -52,6 +52,8 @@ export async function buildAgentChildArgs(opts: {
   opts.task.worktreePath = worktreePath;
   const streamTurnId =
     opts.task.streamTurnId ?? (await ensureTaskStreamTurn(opts));
+
+  const terminalAllowOnce = opts.task.terminalAllowOnce?.slice();
   const brief = buildTaskBrief({
     voice: "child",
     goal: opts.ctx.goal,
@@ -79,6 +81,12 @@ export async function buildAgentChildArgs(opts: {
     worktreePath,
 
     quiet: true,
+    ...(opts.task.approvedToolNames?.length
+      ? { approvedToolNames: opts.task.approvedToolNames }
+      : {}),
+    allowedTerminalCommands: opts.ctx.allowedTerminalCommands,
+    rejectedTerminalCommands: opts.ctx.rejectedTerminalCommands,
+    ...(terminalAllowOnce?.length ? { terminalAllowOnce } : {}),
     ...(streamTurnId ? { streamTurnId } : {})
   };
 }

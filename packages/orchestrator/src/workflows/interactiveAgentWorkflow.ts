@@ -1,17 +1,14 @@
 import {
-  proxyActivities,
   isCancellation,
   workflowInfo,
   defineSignal,
-  setHandler,
-  condition
+  setHandler
 } from "@temporalio/workflow";
 import {
   MAX_AGENTS_PER_RUN,
-  accrueWorkingMs,
-  type QueuedFollowUp
+  type QueuedFollowUp,
+  type TaskStatus
 } from "@forge/core";
-import type * as activities from "../activities/index.js";
 import {
   buildResult,
   failureMessage,
@@ -21,23 +18,29 @@ import {
 } from "./chatTurnHelpers.js";
 import type { InteractiveAgentArgs } from "./chatTurnHelpers.js";
 import { assistantPartsForStep, runToolRoundLoop } from "./reactLoop.js";
-import { draftToTasks, isMutatingMode } from "./agentWorkflowModel.js";
-import {
-  formatPlanMarkdown,
-  planTurnSummary,
-  resultStatusForPlan
-} from "./agentPlanClassify.js";
-import {
-  persistCtxPlan,
-  persistCtxTasks,
-  snapshotFromCtx
-} from "./agentPlanPersist.js";
+import { draftToTasks, type TaskState } from "./agentWorkflowModel.js";
+import { persistCtxTasks } from "./agentPlanPersist.js";
 import {
   createPlanRunContext,
   runPlanExecutionLoop,
   type PlanRunContext
 } from "./agentPlanLoop.js";
 import { userRequestsSubAgents } from "./taskIsolation.js";
+import { bindTerminalClassifier } from "./gates/terminalApproval.js";
+import {
+  llmCloud,
+  llmLocal,
+  planner,
+  sandbox,
+  short,
+  tools
+} from "./interactiveAgentActs.js";
+import {
+  completePlanPublished,
+  finalizePlanTurn,
+  markPlanRunning,
+  persistPublishedPlan
+} from "./interactiveAgentPlan.js";
 
 export type { InteractiveAgentArgs };
 
@@ -56,36 +59,6 @@ export const userAnswerSignal = defineSignal<
 >("userAnswer");
 export const startPlanSignal = defineSignal("startPlan");
 export const cancelRunSignal = defineSignal("cancelRun");
-
-const short = proxyActivities<typeof activities>({
-  startToCloseTimeout: "2 minutes",
-  retry: { maximumAttempts: 5, initialInterval: "2s", backoffCoefficient: 2 }
-});
-const sandbox = proxyActivities<typeof activities>({
-  startToCloseTimeout: "10 minutes",
-  heartbeatTimeout: "30 seconds",
-  retry: { maximumAttempts: 3, initialInterval: "5s", backoffCoefficient: 2 }
-});
-const planner = proxyActivities<typeof activities>({
-  startToCloseTimeout: "10 minutes",
-  heartbeatTimeout: "2 minutes",
-  retry: { maximumAttempts: 2, initialInterval: "5s" }
-});
-const llmCloud = proxyActivities<typeof activities>({
-  startToCloseTimeout: "15 minutes",
-  heartbeatTimeout: "2 minutes",
-  retry: { maximumAttempts: 1 }
-});
-const llmLocal = proxyActivities<typeof activities>({
-  startToCloseTimeout: "45 minutes",
-  heartbeatTimeout: "5 minutes",
-  retry: { maximumAttempts: 1 }
-});
-const tools = proxyActivities<typeof activities>({
-  startToCloseTimeout: "15 minutes",
-  heartbeatTimeout: "5 minutes",
-  retry: { maximumAttempts: 2, initialInterval: "5s" }
-});
 
 function llmActivities(provider: string) {
   return isLocalChatProvider(provider) ? llmLocal : llmCloud;
@@ -109,20 +82,6 @@ function bindPlanSignals(ctx: PlanRunContext): void {
   });
 }
 
-async function waitForBuildApproval(
-  ctx: PlanRunContext
-): Promise<"build" | "cancel"> {
-  await short.publishPlanStatus({
-    turnId: ctx.args.turnId,
-    status: "planned"
-  });
-  await condition(() => ctx.buildRequested || ctx.cancelRequested);
-  if (ctx.cancelRequested) {
-    return "cancel";
-  }
-  return "build";
-}
-
 async function runDirectReactTurn(opts: {
   args: InteractiveAgentArgs;
   toolNameSet: Set<string>;
@@ -133,6 +92,12 @@ async function runDirectReactTurn(opts: {
       llm: llmActivities(opts.args.provider),
       tools
     },
+    classifyTerminal: bindTerminalClassifier({
+      classify: llmActivities(opts.args.provider).classifyTerminalCommand,
+      provider: opts.args.provider,
+      model: opts.args.model,
+      goal: opts.args.userText
+    }),
     args: opts.args,
     currentMode: { value: opts.args.mode },
     toolNameSet: opts.toolNameSet
@@ -157,129 +122,6 @@ async function runDirectReactTurn(opts: {
     toolNames: [...opts.toolNameSet].sort(),
     toolCallCount: loop.toolCallCount,
     finalText
-  });
-}
-
-async function persistPublishedPlan(ctx: PlanRunContext): Promise<void> {
-  const persisted = await short.persistPlan({
-    id: ctx.args.turnId,
-    sessionId: ctx.args.sessionId,
-    turnId: ctx.args.turnId,
-    workflowId: ctx.workflowId,
-    goal: ctx.goal,
-    status: "planned",
-    version: ctx.version,
-    replanCount: ctx.replanCount,
-    snapshot: snapshotFromCtx({ ctx, status: "planned" })
-  });
-  ctx.planId = String(
-    (persisted.plan as { id?: string }).id ?? ctx.args.turnId
-  );
-  await persistCtxTasks(ctx);
-  await short.publishPlanSnapshot({
-    turnId: ctx.args.turnId,
-    snapshot: snapshotFromCtx({ ctx, status: "planned" })
-  });
-  await short.appendChatMessage({
-    sessionId: ctx.args.sessionId,
-    role: "assistant",
-    parts: [
-      {
-        type: "text",
-        text: formatPlanMarkdown({
-          goal: ctx.goal,
-          sections: ctx.sections,
-          tasks: ctx.tasks
-        })
-      }
-    ],
-    turnId: ctx.args.turnId
-  });
-}
-
-async function completePlanOnly(
-  ctx: PlanRunContext,
-  toolNameSet: Set<string>
-): Promise<InteractiveChatTurnResult> {
-  await persistCtxPlan({ ctx, status: "planned" });
-  await short.finalizeChatTurn({
-    sessionId: ctx.args.sessionId,
-    turnId: ctx.args.turnId,
-    assistantParts: [
-      {
-        type: "text",
-        text: "Plan published. Switch to Agent mode to execute."
-      }
-    ],
-    status: "completed"
-  });
-  return buildResult(ctx.args, {
-    status: "completed",
-    rounds: 1,
-    toolNames: [...toolNameSet],
-    toolCallCount: 0,
-    finalText: "Plan published"
-  });
-}
-
-async function markPlanRunning(ctx: PlanRunContext): Promise<void> {
-  ctx.planStatus = "running";
-  await persistCtxPlan({ ctx, status: "running" });
-  await short.publishPlanStatus({
-    turnId: ctx.args.turnId,
-    status: "running"
-  });
-  ctx.lastTick = Date.now();
-}
-
-async function finalizePlanTurn(
-  ctx: PlanRunContext,
-  toolNameSet: Set<string>
-): Promise<InteractiveChatTurnResult> {
-  ctx.workingMs = accrueWorkingMs({
-    previousWorkingMs: ctx.workingMs,
-    elapsedMs: Date.now() - ctx.lastTick,
-    workInFlight: false
-  });
-  const snapshot = await persistCtxPlan({ ctx, status: ctx.planStatus });
-  await short.publishPlanStatus({
-    turnId: ctx.args.turnId,
-    status: ctx.planStatus
-  });
-  await short.publishPlanSnapshot({
-    turnId: ctx.args.turnId,
-    snapshot
-  });
-  return finishPlanTurn(ctx, toolNameSet);
-}
-
-async function finishPlanTurn(
-  ctx: PlanRunContext,
-  toolNameSet: Set<string>
-): Promise<InteractiveChatTurnResult> {
-  const summary = planTurnSummary({
-    status: ctx.planStatus,
-    taskCount: ctx.tasks.length
-  });
-  await short.finalizeChatTurn({
-    sessionId: ctx.args.sessionId,
-    turnId: ctx.args.turnId,
-    assistantParts: [{ type: "text", text: summary }],
-    status: ctx.planStatus === "failed" ? "failed" : "completed",
-    error: ctx.planStatus === "failed" ? "Plan failed" : undefined
-  });
-  if (ctx.planStatus === "cancelled") {
-    await short.finishChatTurn({
-      turnId: ctx.args.turnId,
-      status: "cancelled"
-    });
-  }
-  return buildResult(ctx.args, {
-    status: resultStatusForPlan(ctx.planStatus),
-    rounds: ctx.rounds,
-    toolNames: [...toolNameSet].sort(),
-    toolCallCount: ctx.toolCallCount,
-    finalText: ctx.finalText || summary
   });
 }
 
@@ -348,6 +190,12 @@ async function runPlannedTurn(opts: {
     short,
     planner,
     tools,
+    classifyTerminal: bindTerminalClassifier({
+      classify: llm.classifyTerminalCommand,
+      provider: opts.args.provider,
+      model: opts.args.model,
+      goal: opts.args.userText
+    }),
     react: { short, llm, tools },
     ...(forceChildIsolation ? { forceChildIsolation: true } : {}),
     maxConcurrency: Math.min(
@@ -357,15 +205,117 @@ async function runPlannedTurn(opts: {
   });
   bindPlanSignals(ctx);
   await persistPublishedPlan(ctx);
-  ctx.planStatus = "planned";
-  if (!isMutatingMode(opts.args.mode)) {
-    return completePlanOnly(ctx, opts.toolNameSet);
+  return completePlanPublished(ctx, opts.toolNameSet);
+}
+
+function taskStatesFromPublished(
+  tasks: Array<{
+    id: string;
+    description: string;
+    executor: "agent" | "tool" | "human";
+    dependencies: string[];
+    status: string;
+    idempotent: boolean;
+    requiresApproval: boolean;
+    attemptCount: number;
+    waitReason: unknown;
+    error?: string | null;
+    failureKind?: string | null;
+    isolation?: "inline" | "child";
+    rationale?: string;
+    inputSchema?: Record<string, unknown>;
+    outputSchema?: Record<string, unknown>;
+    inputMappings?: unknown[];
+    input?: unknown;
+  }>
+): TaskState[] {
+  return tasks.map((t) => ({
+    id: t.id,
+    description: t.description,
+    executor: t.executor,
+    dependencies: t.dependencies,
+    status: (t.status === "completed" ||
+    t.status === "failed" ||
+    t.status === "cancelled"
+      ? t.status
+      : "pending") as TaskStatus,
+    idempotent: t.idempotent,
+    requiresApproval: t.requiresApproval,
+    attemptCount: t.attemptCount,
+    waitReason: (t.waitReason as TaskState["waitReason"]) ?? null,
+    failureKind: (t.failureKind as TaskState["failureKind"]) ?? null,
+    ...(t.error ? { error: t.error } : {}),
+    ...(t.isolation ? { isolation: t.isolation } : {}),
+    ...(t.rationale ? { rationale: t.rationale } : {}),
+    inputSchema: (t.inputSchema ?? {
+      type: "object",
+      properties: {}
+    }) as TaskState["inputSchema"],
+    outputSchema: (t.outputSchema ?? {
+      type: "object",
+      properties: {}
+    }) as TaskState["outputSchema"],
+    ...(t.inputMappings?.length
+      ? { inputMappings: t.inputMappings as TaskState["inputMappings"] }
+      : {}),
+    ...(t.input !== undefined ? { input: t.input } : {})
+  }));
+}
+
+async function runExecutePublishedPlan(opts: {
+  args: InteractiveAgentArgs;
+  toolNameSet: Set<string>;
+}): Promise<InteractiveChatTurnResult> {
+  const planId = opts.args.executePlanId;
+  if (!planId) {
+    throw new Error("executePlanId required");
   }
-  const gate = await waitForBuildApproval(ctx);
-  if (gate === "cancel") {
-    ctx.planStatus = "cancelled";
-    return finalizePlanTurn(ctx, opts.toolNameSet);
+  opts.toolNameSet.add("planner");
+  const published = await short.loadPublishedPlan({ planId });
+
+  const buildable =
+    published.status === "planned" ||
+    published.status === "waiting" ||
+    published.status === "running" ||
+    published.status === "failed";
+  if (!buildable) {
+    throw new Error(`plan is ${published.status}, not buildable`);
   }
+  const llm = llmActivities(opts.args.provider);
+  const ctx = createPlanRunContext({
+    args: opts.args,
+    workflowId: workflowInfo().workflowId,
+    planId: published.planId,
+    goal: published.goal,
+    ...(published.sections?.length ? { sections: published.sections } : {}),
+    tasks: taskStatesFromPublished(published.tasks),
+    short,
+    planner,
+    tools,
+    classifyTerminal: bindTerminalClassifier({
+      classify: llm.classifyTerminalCommand,
+      provider: opts.args.provider,
+      model: opts.args.model,
+      goal: published.goal
+    }),
+    react: { short, llm, tools },
+    maxConcurrency: Math.min(
+      Math.max(1, opts.args.maxConcurrency ?? 4),
+      MAX_AGENTS_PER_RUN
+    )
+  });
+  ctx.version = published.version;
+  ctx.replanCount = published.replanCount;
+
+  for (const task of ctx.tasks) {
+    if (task.status === "completed") continue;
+    task.status = "pending";
+    task.error = undefined;
+    task.failureKind = null;
+    task.waitReason = null;
+  }
+  await persistCtxTasks(ctx);
+  bindPlanSignals(ctx);
   await markPlanRunning(ctx);
   await runPlanExecutionLoop(ctx);
   return finalizePlanTurn(ctx, opts.toolNameSet);
@@ -376,6 +326,15 @@ async function runInteractiveAgent(opts: {
   toolNameSet: Set<string>;
 }): Promise<InteractiveChatTurnResult> {
   await sandbox.ensureChatSandbox(opts.args.sessionId);
+  if (opts.args.executePlanId) {
+    await short.appendChatMessage({
+      sessionId: opts.args.sessionId,
+      role: "user",
+      parts: [{ type: "text", text: opts.args.userText || "Build plan" }],
+      turnId: opts.args.turnId
+    });
+    return runExecutePublishedPlan(opts);
+  }
   await short.appendChatMessage({
     sessionId: opts.args.sessionId,
     role: "user",

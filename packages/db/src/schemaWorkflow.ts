@@ -10,7 +10,8 @@ import {
   unique,
   jsonb,
   boolean,
-  numeric
+  numeric,
+  primaryKey
 } from "drizzle-orm/pg-core";
 import { chatTurns } from "./schema.js";
 
@@ -45,6 +46,7 @@ export const workflowPlans = pgTable(
       .references(() => chatTurns.id, { onDelete: "cascade" }),
     workflowId: text("workflow_id").notNull(),
     goal: text("goal").notNull(),
+    slug: text("slug").notNull().default("plan.md"),
     status: workflowPlanStatusEnum("status").notNull().default("planned"),
     version: integer("version").notNull().default(1),
     replanCount: integer("replan_count").notNull().default(0),
@@ -116,6 +118,8 @@ export const workflowTasks = pgTable(
       .notNull()
       .default([]),
     error: text("error"),
+    failureKind: text("failure_kind"),
+    requiresApproval: boolean("requires_approval").notNull().default(false),
     attemptCount: integer("attempt_count").notNull().default(0),
     childWorkflowId: text("child_workflow_id"),
     worktreePath: text("worktree_path"),
@@ -136,7 +140,39 @@ export const workflowTasks = pgTable(
     statusIndex: index("workflow_tasks_status_idx").on(table.status)
   })
 );
+export const workflowTaskAttempts = pgTable(
+  "workflow_task_attempts",
+  {
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => workflowPlans.id, { onDelete: "cascade" }),
+    version: integer("version").notNull().default(1),
+    taskId: text("task_id").notNull(),
+    attempt: integer("attempt").notNull(),
+    status: workflowTaskStatusEnum("status").notNull().default("running"),
+    failureKind: text("failure_kind"),
+    input: jsonb("input").$type<unknown>(),
+    output: jsonb("output").$type<unknown>(),
+    error: text("error"),
+    startedAt: timestamp("started_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true })
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "workflow_task_attempts_pk",
+      columns: [table.planId, table.version, table.taskId, table.attempt]
+    }),
+    planVersionTaskIndex: index(
+      "workflow_task_attempts_plan_version_task_idx"
+    ).on(table.planId, table.version, table.taskId)
+  })
+);
 export type WorkflowPlan = typeof workflowPlans.$inferSelect;
 export type WorkflowPlanInsert = typeof workflowPlans.$inferInsert;
 export type WorkflowTask = typeof workflowTasks.$inferSelect;
 export type WorkflowTaskInsert = typeof workflowTasks.$inferInsert;
+export type WorkflowTaskAttempt = typeof workflowTaskAttempts.$inferSelect;
+export type WorkflowTaskAttemptInsert =
+  typeof workflowTaskAttempts.$inferInsert;

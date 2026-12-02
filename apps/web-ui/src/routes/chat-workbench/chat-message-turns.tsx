@@ -3,7 +3,6 @@ import { AssistantMarkdown } from "../../components/assistant-markdown.js";
 import { ThinkingBlock } from "../../components/thinking-block.js";
 import { ToolCalls } from "../../components/tool-calls.js";
 import type { ToolPart } from "../../lib/tool-display.js";
-import { cn } from "../../lib/utils.js";
 import { UserMessageUndoButton } from "./chat-message-actions.js";
 
 export function looksLikePlan(text: string): boolean {
@@ -12,6 +11,11 @@ export function looksLikePlan(text: string): boolean {
     .map((line) => line.trim())
     .filter((line) => /^\d+[.)]\s/.test(line));
   return numbered.length >= 2;
+}
+
+export function isPublishedPlanDump(text: string): boolean {
+  const t = text.trim();
+  return t.startsWith("## Plan") && /\*\*Goal:\*\*/.test(t);
 }
 
 function UserTurnEditor(options: {
@@ -97,7 +101,15 @@ export function AssistantTurn(options: {
   onOpenFile?: (path: string) => void;
 }) {
   const { text, reasoning, tools, streaming, onOpenFile } = options;
-  const plan = !streaming && looksLikePlan(text) && tools.length === 0;
+
+  if (
+    !streaming &&
+    !reasoning &&
+    tools.length === 0 &&
+    isPublishedPlanDump(text)
+  ) {
+    return null;
+  }
   const expandTrail = !text.trim();
   return (
     <div className="max-w-none space-y-2">
@@ -108,20 +120,7 @@ export function AssistantTurn(options: {
           streaming={Boolean(streaming && !text && tools.length === 0)}
         />
       ) : null}
-      {text ? (
-        <div
-          className={cn(
-            plan && "rounded-lg border border-border bg-muted/30 px-3 py-2"
-          )}
-        >
-          {plan ? (
-            <p className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-              Plan
-            </p>
-          ) : null}
-          <AssistantMarkdown text={text} />
-        </div>
-      ) : null}
+      {text ? <AssistantMarkdown text={text} /> : null}
       <ToolCalls
         parts={tools}
         onOpenPath={onOpenFile}

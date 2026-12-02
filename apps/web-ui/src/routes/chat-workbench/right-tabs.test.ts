@@ -3,6 +3,7 @@ import {
   PREVIEW_TAB_ID,
   closeDocTab,
   nextActiveAfterClose,
+  planTab,
   tabLabel,
   upsertDocTab
 } from "./right-tabs";
@@ -16,6 +17,10 @@ describe("right-tabs", () => {
     const once = upsertDocTab([], fileA);
     expect(upsertDocTab(once, fileA)).toEqual(once);
     expect(tabLabel(fileA)).toBe("a.ts");
+  });
+
+  it("labels the plan tab as the markdown file name", () => {
+    expect(tabLabel(planTab("ship-login.md"))).toBe("ship-login.md");
   });
 
   it("returns to preview after closing the last tab", () => {

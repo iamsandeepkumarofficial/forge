@@ -33,6 +33,7 @@ export type UiChatMessage = {
   role: "user" | "assistant" | "system" | "tool";
   parts: Array<Record<string, unknown>>;
   createdAt?: string;
+  turnId?: string | null;
 };
 function authHeaders(): HeadersInit {
   return {
@@ -183,23 +184,49 @@ export async function cancelChatTurn(
   }
 }
 
+export type StartChatPlanBody = {
+  id?: string;
+  turnId?: string;
+  goal?: string;
+  slug?: string;
+  markdown?: string;
+  status?: string;
+  version?: number;
+  sections?: unknown;
+  tasks?: unknown;
+  [key: string]: unknown;
+};
+
 export async function startChatPlan(input: {
   sessionId: string;
-  turnId: string;
-}): Promise<void> {
+
+  plan?: StartChatPlanBody | null;
+}): Promise<{ turnId: string; workflowId: string; streamUrl: string }> {
   const res = await fetch(
-    `${runnerUrl()}/api/sessions/${encodeURIComponent(input.sessionId)}/turns/${encodeURIComponent(input.turnId)}/start-plan`,
+    `${runnerUrl()}/api/sessions/${encodeURIComponent(input.sessionId)}/plans/build`,
     {
       method: "POST",
-      headers: authHeaders()
+      headers: authHeaders(),
+      ...(input.plan ? { body: JSON.stringify(input.plan) } : {})
     }
   );
+  const body = (await res.json().catch(() => ({}))) as {
+    turnId?: string;
+    workflowId?: string;
+    streamUrl?: string;
+    error?: string;
+  };
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as {
-      error?: string;
-    };
     throw new Error(body.error || `start plan failed: ${res.status}`);
   }
+  if (!body.turnId || !body.streamUrl) {
+    throw new Error("start plan response missing turnId/streamUrl");
+  }
+  return {
+    turnId: body.turnId,
+    workflowId: body.workflowId ?? "",
+    streamUrl: body.streamUrl
+  };
 }
 
 export async function answerChatTurn(input: {

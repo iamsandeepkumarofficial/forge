@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { UiChatMessage } from "../../lib/chat-agent.js";
 import {
   toolPartsOf as toolPartsFromUnknown,
@@ -30,12 +30,8 @@ export { CHAT_STARTERS } from "./chat-empty-state.js";
 function extractMessageReasoning(message: UiChatMessage): string {
   return message.parts
     .filter(
-      (
-        p
-      ): p is {
-        type: string;
-        text: string;
-      } => p.type === "reasoning" && typeof p.text === "string"
+      (p): p is { type: string; text: string } =>
+        p.type === "reasoning" && typeof p.text === "string"
     )
     .map((p) => p.text)
     .join("");
@@ -66,7 +62,27 @@ export type TranscriptBodyOptions = {
     text: string;
   }) => void | Promise<void>;
   onRevertUserMessage?: (options: { messageId: string; text: string }) => void;
+
+  anchorTurnId?: string | null;
+  anchor?: ReactNode;
 };
+
+export function splitMessagesAtTurn(
+  messages: UiChatMessage[],
+  turnId: string | null | undefined
+): { before: UiChatMessage[]; after: UiChatMessage[]; anchored: boolean } {
+  if (!turnId) return { before: messages, after: [], anchored: false };
+  let last = -1;
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.turnId === turnId) last = i;
+  }
+  if (last < 0) return { before: messages, after: [], anchored: false };
+  return {
+    before: messages.slice(0, last + 1),
+    after: messages.slice(last + 1),
+    anchored: true
+  };
+}
 
 function TranscriptUser(options: {
   message: UiChatMessage;
@@ -286,13 +302,54 @@ function TranscriptAlerts(options: {
   );
 }
 
+function TranscriptSlice(props: {
+  groups: {
+    actionsEnabled: boolean;
+    editingId: string | null;
+    onOpenFile?: (path: string) => void;
+    onBranchAssistant?: TranscriptBodyOptions["onBranchAssistant"];
+    onRevertUserMessage?: TranscriptBodyOptions["onRevertUserMessage"];
+    setEditingId: (id: string | null) => void;
+    setPendingRevert: (next: { messageId: string; text: string }) => void;
+  };
+  messages: UiChatMessage[];
+  isStreaming: boolean;
+  waiting?: boolean;
+}) {
+  const groups = props.groups;
+  return (
+    <TranscriptGroups
+      actionsEnabled={groups.actionsEnabled}
+      editingId={groups.editingId}
+      onOpenFile={groups.onOpenFile}
+      onBranchAssistant={groups.onBranchAssistant}
+      onRevertUserMessage={groups.onRevertUserMessage}
+      setEditingId={groups.setEditingId}
+      setPendingRevert={groups.setPendingRevert}
+      messages={props.messages}
+      isStreaming={props.isStreaming}
+      waiting={props.waiting}
+    />
+  );
+}
+
 export function TranscriptBody(options: TranscriptBodyOptions) {
   const view = liveTranscriptView(options);
+  const split = splitMessagesAtTurn(options.messages, options.anchorTurnId);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pendingRevert, setPendingRevert] = useState<{
     messageId: string;
     text: string;
   } | null>(null);
+  const groupProps = {
+    actionsEnabled: view.actionsEnabled,
+    editingId,
+    onOpenFile: options.onOpenFile,
+    onBranchAssistant: options.onBranchAssistant,
+    onRevertUserMessage: options.onRevertUserMessage,
+    setEditingId,
+    setPendingRevert
+  };
   return (
     <>
       {view.showEmpty ? (
@@ -307,18 +364,22 @@ export function TranscriptBody(options: TranscriptBodyOptions) {
           Loading conversation…
         </p>
       ) : null}
-      <TranscriptGroups
-        messages={options.messages}
-        actionsEnabled={view.actionsEnabled}
-        isStreaming={options.isStreaming}
-        waiting={options.waiting}
-        editingId={editingId}
-        onOpenFile={options.onOpenFile}
-        onBranchAssistant={options.onBranchAssistant}
-        onRevertUserMessage={options.onRevertUserMessage}
-        setEditingId={setEditingId}
-        setPendingRevert={setPendingRevert}
+      <TranscriptSlice
+        groups={groupProps}
+        messages={split.before}
+        isStreaming={split.anchored ? false : options.isStreaming}
+        waiting={split.anchored ? false : options.waiting}
       />
+      {split.anchored ? options.anchor : null}
+      {split.after.length > 0 ? (
+        <TranscriptSlice
+          groups={groupProps}
+          messages={split.after}
+          isStreaming={options.isStreaming}
+          waiting={options.waiting}
+        />
+      ) : null}
+      {split.anchored ? null : options.anchor}
       {view.showLive ? (
         <TranscriptLive
           committed={view.committed}

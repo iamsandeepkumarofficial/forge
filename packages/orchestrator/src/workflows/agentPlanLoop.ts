@@ -1,32 +1,42 @@
 import { condition } from "@temporalio/workflow";
-import { MAX_REPLAN_COUNT, accrueWorkingMs } from "@forge/core";
+import {
+  MAX_REPLAN_COUNT,
+  accrueWorkingMs,
+  isTerminalFailureKind
+} from "@forge/core";
 import type * as activities from "../activities/index.js";
-import { draftToTasks, type TaskState } from "./agentWorkflowModel.js";
+import { type TaskState } from "./agentWorkflowModel.js";
 import {
   collectTaskBuckets,
-  keepCompletedOnReplan,
+  hasTerminalFailures,
+  pendingBlockedOnlyByFailed,
   retryableFailedTasks,
   type TaskBuckets
 } from "./agentPlanClassify.js";
 import {
   budgetStopReason,
   persistCtxPlan,
-  persistCtxTasks,
   publishRunningSnapshot,
-  snapshotFromCtx,
   type PlanShortActs
 } from "./agentPlanPersist.js";
 import {
   applyExecutionResult,
   handleEmptyInFlight,
-  launchReadyTasks,
-  resumeWaitingTask,
   serializeAgentStarts
 } from "./agentPlanLaunch.js";
+import { launchReadyTasks } from "./agentPlanDispatch.js";
+import {
+  expireTimedOutWaits,
+  maybeApplyAnswer,
+  replanFromFailures
+} from "./agentPlanWaits.js";
 import { scheduleReadyTasks } from "./planScheduler.js";
 import type { InteractiveAgentArgs } from "./chatTurnHelpers.js";
 import type { PlanRunContext } from "./agentPlanTypes.js";
-import { createDefaultExecutorRegistry } from "./executors/index.js";
+import {
+  createDefaultExecutorRegistry,
+  type ClassifyTerminalFn
+} from "./executors/index.js";
 
 export type { PlanRunContext, InFlight } from "./agentPlanTypes.js";
 
@@ -40,7 +50,8 @@ export function createPlanRunContext(opts: {
   short: PlanShortActs;
   planner: Pick<typeof activities, "repairPlan">;
   maxConcurrency: number;
-  tools?: Pick<typeof activities, "executeDirectTool">;
+  tools?: Pick<typeof activities, "executeTool">;
+  classifyTerminal?: ClassifyTerminalFn;
   react?: PlanRunContext["react"];
   forceChildIsolation?: boolean;
   registry?: PlanRunContext["registry"];
@@ -70,6 +81,8 @@ export function createPlanRunContext(opts: {
     toolCallCount: 0,
     finalText: "",
     maxConcurrency: opts.maxConcurrency,
+    allowedTerminalCommands: [],
+    rejectedTerminalCommands: [],
     planner: opts.planner,
     tools: opts.tools ?? ({} as PlanRunContext["tools"]),
     ...(opts.react ? { react: opts.react } : {}),
@@ -77,118 +90,20 @@ export function createPlanRunContext(opts: {
   };
   ctx.registry =
     opts.registry ??
-    createDefaultExecutorRegistry(ctx, async (input) => {
-      if (!opts.tools?.executeDirectTool) {
-        return {
-          success: false,
-          output: "",
-          error: "executeDirectTool not configured"
-        };
-      }
-      return opts.tools.executeDirectTool(input);
+    createDefaultExecutorRegistry({
+      ctx,
+      executeTool: async (input) => {
+        if (!opts.tools?.executeTool) {
+          return {
+            success: false,
+            output: "executeTool not configured"
+          };
+        }
+        return opts.tools.executeTool(input);
+      },
+      classifyTerminal: opts.classifyTerminal
     });
   return ctx;
-}
-
-async function maybeApplyAnswer(ctx: PlanRunContext): Promise<void> {
-  const answer = ctx.pendingAnswer;
-  if (!answer) {
-    return;
-  }
-  ctx.pendingAnswer = null;
-  const text =
-    typeof answer.text === "string" && answer.text.trim()
-      ? answer.text.trim()
-      : answer.payload !== undefined
-        ? JSON.stringify(answer.payload)
-        : "";
-  if (text) {
-    await ctx.short.appendChatMessage({
-      sessionId: ctx.args.sessionId,
-      role: "user",
-      parts: [{ type: "text", text }],
-      turnId: ctx.args.turnId
-    });
-  }
-  const payload =
-    answer.payload !== undefined
-      ? {
-          decision: answer.decision ?? "approve",
-          payload: answer.payload,
-          ...(answer.text !== undefined ? { text: answer.text } : {})
-        }
-      : {
-          decision: answer.decision ?? "approve",
-          text: answer.text ?? ""
-        };
-  for (const t of ctx.tasks) {
-    if (t.status !== "waiting") {
-      continue;
-    }
-    if (answer.taskId && t.id !== answer.taskId) {
-      continue;
-    }
-    await resumeWaitingTask({ ctx, task: t, payload });
-  }
-  ctx.planStatus = "running";
-  await ctx.short.publishPlanStatus({
-    turnId: ctx.args.turnId,
-    status: "running"
-  });
-}
-
-async function replanFromFailures(opts: {
-  ctx: PlanRunContext;
-  buckets: TaskBuckets;
-}): Promise<void> {
-  opts.ctx.replanCount += 1;
-  opts.ctx.version += 1;
-  const repaired = await opts.ctx.planner.repairPlan({
-    sessionId: opts.ctx.args.sessionId,
-    turnId: opts.ctx.args.turnId,
-    goal: opts.ctx.goal,
-    provider: opts.ctx.args.provider,
-    model: opts.ctx.args.model,
-    draft: {
-      goal: opts.ctx.goal,
-      ...(opts.ctx.sections?.length ? { sections: opts.ctx.sections } : {}),
-      tasks: opts.ctx.tasks.map((t) => ({
-        id: t.id,
-        description: t.description,
-        executor: t.executor,
-        dependencies: t.dependencies,
-        idempotent: t.idempotent,
-        ...(t.isolation ? { isolation: t.isolation } : {}),
-        ...(t.rationale ? { rationale: t.rationale } : {}),
-        inputSchema: t.inputSchema,
-        outputSchema: t.outputSchema,
-        ...(t.inputMappings?.length ? { inputMappings: t.inputMappings } : {}),
-        ...(t.input !== undefined ? { input: t.input } : {})
-      }))
-    },
-    errors: opts.buckets.failed.map(
-      (t) => `${t.id} failed: ${t.error ?? "unknown"}`
-    )
-  });
-  opts.ctx.goal = repaired.goal;
-  if (repaired.sections?.length) {
-    opts.ctx.sections = repaired.sections;
-  }
-  opts.ctx.tasks = keepCompletedOnReplan({
-    next: draftToTasks(repaired),
-    completedIds: opts.buckets.completed
-  });
-  await persistCtxPlan({ ctx: opts.ctx, status: "running" });
-  await persistCtxTasks(opts.ctx);
-  await opts.ctx.short.appendPlanChunk({
-    turnId: opts.ctx.args.turnId,
-    eventType: "replan",
-    payload: {
-      version: opts.ctx.version,
-      replanCount: opts.ctx.replanCount,
-      plan: snapshotFromCtx({ ctx: opts.ctx, status: "running" })
-    }
-  });
 }
 
 function tickWorkingMs(ctx: PlanRunContext): void {
@@ -227,22 +142,38 @@ async function maybeHandleFailed(
   ctx: PlanRunContext,
   buckets: TaskBuckets
 ): Promise<"break" | "continue" | null> {
-  if (
-    buckets.failed.length === 0 ||
-    ctx.inFlight.size > 0 ||
-    buckets.pending.length > 0
-  ) {
+  if (buckets.failed.length === 0 || ctx.inFlight.size > 0) {
     return null;
+  }
+  const failedIds = new Set(buckets.failed.map((t) => t.id));
+  const blockedOnly = pendingBlockedOnlyByFailed({
+    tasks: ctx.tasks,
+    failedIds
+  });
+  const freePending = buckets.pending.filter(
+    (t) => !blockedOnly.some((b) => b.id === t.id)
+  );
+
+  if (freePending.length > 0 || buckets.waiting.length > 0) {
+    return null;
+  }
+  if (hasTerminalFailures(buckets.failed)) {
+    ctx.planStatus = "failed";
+    return "break";
   }
   const retryable = retryableFailedTasks(buckets.failed);
   if (retryable.length > 0) {
     for (const t of retryable) {
       t.status = "pending";
       t.error = undefined;
+      t.failureKind = null;
     }
     return "continue";
   }
-  if (ctx.replanCount < MAX_REPLAN_COUNT) {
+  const replanEligible = buckets.failed.every(
+    (t) => !isTerminalFailureKind(t.failureKind)
+  );
+  if (replanEligible && ctx.replanCount < MAX_REPLAN_COUNT) {
     await replanFromFailures({ ctx, buckets });
     return "continue";
   }
@@ -257,13 +188,26 @@ async function maybeParkWait(
   if (buckets.waiting.length === 0 || ctx.inFlight.size > 0) {
     return false;
   }
+  const now = Date.now();
+  for (const t of buckets.waiting) {
+    if (t.waitingSinceMs == null) t.waitingSinceMs = now;
+  }
   ctx.planStatus = "waiting";
   await persistCtxPlan({ ctx, status: "waiting" });
   await ctx.short.publishPlanStatus({
     turnId: ctx.args.turnId,
     status: "waiting"
   });
-  await condition(() => ctx.pendingAnswer !== null || ctx.cancelRequested);
+  const soonest = Math.min(
+    ...buckets.waiting.map((t) => {
+      const since = t.waitingSinceMs ?? now;
+      return Math.max(0, waitTimeoutMs(t) - (now - since));
+    })
+  );
+  await condition(
+    () => ctx.pendingAnswer !== null || ctx.cancelRequested,
+    soonest
+  );
   return true;
 }
 
@@ -275,6 +219,9 @@ async function tickOnce(
     return "break";
   }
   await maybeApplyAnswer(ctx);
+  if (await expireTimedOutWaits(ctx)) {
+    return "continue";
+  }
   const buckets = collectTaskBuckets(ctx.tasks);
   if (
     buckets.pending.length === 0 &&
@@ -310,10 +257,18 @@ async function finishTick(
   const toStart = canStartNew
     ? serializeAgentStarts({ ctx, toStart: decision.toStart })
     : [];
+  const approvedTaskIds = new Set(
+    ctx.tasks.filter((t) => t.approvedForNextLaunch).map((t) => t.id)
+  );
   await launchReadyTasks({
     ctx,
-    toStart
+    toStart,
+    approvedTaskIds
   });
+  for (const id of toStart) {
+    const t = ctx.tasks.find((item) => item.id === id);
+    if (t?.approvedForNextLaunch) t.approvedForNextLaunch = false;
+  }
   const empty = await handleEmptyInFlight({
     ctx,
     buckets,
@@ -323,6 +278,40 @@ async function finishTick(
     return empty;
   }
   return "race";
+}
+
+async function persistCancelledTasks(ctx: PlanRunContext): Promise<void> {
+  for (const t of ctx.tasks) {
+    if (
+      t.status !== "waiting" &&
+      t.status !== "pending" &&
+      t.status !== "running"
+    ) {
+      continue;
+    }
+    t.status = "cancelled";
+    t.waitReason = null;
+    if (ctx.short.closeTaskAttempt && t.attemptCount > 0) {
+      await ctx.short.closeTaskAttempt({
+        planId: ctx.planId,
+        version: ctx.version,
+        taskId: t.id,
+        attempt: t.attemptCount,
+        status: "cancelled",
+        finishedAt: new Date().toISOString()
+      });
+    }
+    await ctx.short.persistTask({
+      planId: ctx.planId,
+      version: ctx.version,
+      taskId: t.id,
+      patch: {
+        status: "cancelled",
+        waitReason: null,
+        finishedAt: new Date().toISOString()
+      }
+    });
+  }
 }
 
 export async function runPlanExecutionLoop(ctx: PlanRunContext): Promise<void> {
@@ -348,10 +337,17 @@ export async function runPlanExecutionLoop(ctx: PlanRunContext): Promise<void> {
   }
   if (ctx.cancelRequested) {
     ctx.planStatus = "cancelled";
-    for (const t of ctx.tasks) {
-      if (t.status === "waiting" || t.status === "pending") {
-        t.status = "cancelled";
-      }
+
+    const draining = [...ctx.inFlight.values()].map((entry) =>
+      entry.resultPromise.then(
+        () => undefined,
+        () => undefined
+      )
+    );
+    ctx.inFlight.clear();
+    if (draining.length > 0) {
+      await Promise.all(draining);
     }
+    await persistCancelledTasks(ctx);
   }
 }

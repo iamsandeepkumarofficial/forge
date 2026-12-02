@@ -53,7 +53,10 @@ export async function startInteractiveChatTurn(
 }
 
 export async function startInteractiveAgentWorkflow(
-  options: ChatTurnOptions & { maxConcurrency?: number }
+  options: ChatTurnOptions & {
+    maxConcurrency?: number;
+    executePlanId?: string;
+  }
 ): Promise<string> {
   const workflowId = `agent-${options.sessionId}-${options.turnId}`;
   const client = await getClient();

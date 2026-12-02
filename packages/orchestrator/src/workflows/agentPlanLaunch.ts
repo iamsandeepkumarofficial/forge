@@ -3,16 +3,12 @@ import type { ExecutionResult, TaskExecutionContext } from "@forge/core";
 import type { TaskBuckets } from "./agentPlanClassify.js";
 import type { PlanRunContext } from "./agentPlanTypes.js";
 import type { TaskState } from "./agentWorkflowModel.js";
-import { isResumableExecutor, type TaskExecutor } from "./executors/index.js";
 import { effectiveIsolation } from "./taskIsolation.js";
 import {
   accumulateMetrics,
   finalizeCompletedOutput,
-  isToolInvocationInput,
-  markTaskRunning,
   mergeCompletedWorktree,
   persistExecutionResult,
-  prepareAndValidateInput,
   transcriptNoteFromOutput
 } from "./taskLaunchPrep.js";
 
@@ -110,7 +106,7 @@ export function serializeAgentStarts(opts: {
   return out;
 }
 
-function trackInFlight(opts: {
+export function trackInFlight(opts: {
   ctx: PlanRunContext;
   task: TaskState;
   worktreePath: string | null;
@@ -124,115 +120,6 @@ function trackInFlight(opts: {
       result,
       worktreePath: opts.worktreePath
     }))
-  });
-}
-
-export async function launchReadyTasks(opts: {
-  ctx: PlanRunContext;
-  toStart: string[];
-}): Promise<void> {
-  for (const taskId of opts.toStart) {
-    const task = opts.ctx.tasks.find((item) => item.id === taskId);
-    if (!task) {
-      continue;
-    }
-    const executor: TaskExecutor | undefined = opts.ctx.registry.get(
-      task.executor
-    );
-    if (!executor) {
-      await persistExecutionResult({
-        ctx: opts.ctx,
-        task,
-        result: {
-          kind: "failed",
-          error: `unknown executor: ${task.executor}`
-        }
-      });
-      continue;
-    }
-    const prepared = await prepareAndValidateInput({ ctx: opts.ctx, task });
-    if (!prepared.ok) {
-      await persistExecutionResult({
-        ctx: opts.ctx,
-        task,
-        result: { kind: "failed", error: prepared.error }
-      });
-      continue;
-    }
-
-    if (!isToolInvocationInput(task.input) || task.executor !== "tool") {
-      task.input = prepared.input;
-    }
-    const context = executionContextFor({
-      ctx: opts.ctx,
-      task,
-      input: prepared.input
-    });
-    if (task.executor === "human") {
-      const result = await executor.execute({ task, context });
-      await applyExecutionResult({
-        ctx: opts.ctx,
-        taskId: task.id,
-        result,
-        worktreePath: null
-      });
-      continue;
-    }
-    await markTaskRunning({ ctx: opts.ctx, task });
-    const resultPromise = executor.execute({ task, context });
-    trackInFlight({
-      ctx: opts.ctx,
-      task,
-      worktreePath: null,
-      resultPromise: resultPromise.then((result) => {
-        const entry = opts.ctx.inFlight.get(task.id);
-        const path = task.worktreePath ?? null;
-        if (entry) {
-          entry.worktreePath = path;
-        }
-        return result;
-      })
-    });
-  }
-}
-
-export async function resumeWaitingTask(opts: {
-  ctx: PlanRunContext;
-  task: TaskState;
-  payload: unknown;
-}): Promise<void> {
-  const executor = opts.ctx.registry.get(opts.task.executor);
-  if (!executor || !isResumableExecutor(executor)) {
-    opts.task.status = "pending";
-    opts.task.waitReason = null;
-    opts.task.error = undefined;
-    await opts.ctx.short.persistTask({
-      planId: opts.ctx.planId,
-      version: opts.ctx.version,
-      taskId: opts.task.id,
-      patch: { status: "pending", waitReason: null, error: null }
-    });
-    await opts.ctx.short.publishTaskUpdated({
-      turnId: opts.ctx.args.turnId,
-      task: { id: opts.task.id, status: "pending" }
-    });
-    return;
-  }
-  const context = executionContextFor({
-    ctx: opts.ctx,
-    task: opts.task,
-    input: opts.task.input ?? {}
-  });
-  const result = await executor.resume({
-    task: opts.task,
-    payload: opts.payload,
-    context
-  });
-  await applyExecutionResult({
-    ctx: opts.ctx,
-    taskId: opts.task.id,
-    result,
-    worktreePath: null
   });
 }
 

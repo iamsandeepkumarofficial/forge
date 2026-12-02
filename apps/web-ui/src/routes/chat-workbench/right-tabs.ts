@@ -11,12 +11,11 @@ export function diffTabId(repo: string, path: string): string {
   return `diff:${repo}:${path}`;
 }
 
-export function planTab(): FileTab {
-  return { id: PLAN_TAB_ID, kind: "plan", path: "Plan" };
+export function planTab(fileName = "plan.md"): FileTab {
+  return { id: PLAN_TAB_ID, kind: "plan", path: fileName };
 }
 
 export function tabLabel(tab: FileTab): string {
-  if (tab.kind === "plan") return "Plan";
   return tab.path.split("/").filter(Boolean).pop() ?? tab.path;
 }
 

@@ -6,8 +6,9 @@ export {
   getChatSystemPrompt,
   finishChatTurn,
   runLlmStep,
-  executeChatTool,
+  executeTool,
   rejectChatToolCall,
+  classifyTerminalCommand,
   finalizeChatTurn,
   AGENT_TASK_STREAM_WORKFLOW_PREFIX
 } from "./chat.js";
@@ -18,13 +19,16 @@ export {
   persistPlan,
   persistTask,
   persistPlanTasks,
+  openTaskAttempt,
+  closeTaskAttempt,
   appendPlanChunk,
   publishPlanSnapshot,
   publishTaskUpdated,
   publishPlanStatus,
+  writePlanMarkdownFile,
   countRunningAgentTasks,
   getPlanBudget,
-  executeDirectTool
+  loadPublishedPlan
 } from "./plan.js";
 export {
   ensureTaskWorktree,

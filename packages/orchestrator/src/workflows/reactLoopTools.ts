@@ -3,10 +3,14 @@ import {
   truncatedToolCallOutput
 } from "./chatTurnLimits.js";
 import {
-  parseAppliedMode,
   type ChatAgentMode,
   type InteractiveChatTurnArgs
 } from "./chatTurnHelpers.js";
+import type { TaskWaitReason } from "@forge/core";
+import { FeedbackGate } from "./gates/feedbackGate.js";
+import type { ClassifyTerminalFn } from "./executors/tool.js";
+import { applyGuardedToolCall } from "./reactLoopGuard.js";
+import type { TerminalGrants } from "./gates/terminalApproval.js";
 import type {
   LlmActs,
   LoopMessage,
@@ -121,11 +125,14 @@ async function skipRemainingTools(opts: {
   startIndex: number;
   toolNameSet: Set<string>;
   toolResultParts: unknown[];
+  output?: string;
 }): Promise<void> {
   for (let i = opts.startIndex; i < opts.toolCalls.length; i++) {
     const tc = opts.toolCalls[i]!;
     opts.toolNameSet.add(tc.toolName);
-    const output = "Skipped: waiting for the user to confirm the mode switch.";
+    const output =
+      opts.output ??
+      "Skipped: waiting for the user to confirm the mode switch.";
     await opts.short.rejectChatToolCall({
       turnId: chunkTurnId(opts.args),
       toolCallId: tc.toolCallId,
@@ -158,56 +165,58 @@ async function runToolCallsRound(opts: {
   toolNameSet: Set<string>;
   currentMode: { value: ChatAgentMode };
   messages?: LoopMessage[];
-}): Promise<{ count: number; pauseForUserInput: boolean }> {
+  approvedToolNames?: readonly string[];
+  terminalGrants?: TerminalGrants & { allowOnce?: string[] };
+  classifyTerminal?: ClassifyTerminalFn;
+}): Promise<{
+  count: number;
+  pauseForUserInput: boolean;
+  pauseForApproval: boolean;
+  approvalWait?: TaskWaitReason;
+  userInput?: Record<string, unknown>;
+}> {
   await appendAssistantToolInvocations(opts);
   const toolResultParts: unknown[] = [];
+  const feedback = new FeedbackGate();
+  const executeTool = opts.tools.executeTool;
+  const classifyTerminal = opts.classifyTerminal ?? opts.tools.classifyTerminal;
   let pauseForUserInput = false;
+  let pauseForApproval = false;
+  let approvalWait: TaskWaitReason | undefined;
+  let userInput: Record<string, unknown> | undefined;
   for (let i = 0; i < opts.toolCalls.length; i++) {
     const tc = opts.toolCalls[i]!;
     opts.toolNameSet.add(tc.toolName);
-    if (pauseForUserInput) {
+    if (pauseForUserInput || pauseForApproval) {
       await skipRemainingTools({
         short: opts.short,
         args: opts.args,
         toolCalls: opts.toolCalls,
         startIndex: i,
         toolNameSet: opts.toolNameSet,
-        toolResultParts
+        toolResultParts,
+        ...(pauseForApproval
+          ? { output: "Skipped: waiting for approval of an earlier tool." }
+          : {})
       });
       break;
     }
-    const result = await opts.tools.executeChatTool({
-      sessionId: opts.args.sessionId,
-      turnId: chunkTurnId(opts.args),
-      toolCallId: tc.toolCallId,
-      toolName: tc.toolName,
-      args: tc.args,
-      agentMode: opts.currentMode.value,
-      quiet: opts.args.quiet,
-      streamTurnId: opts.args.streamTurnId
+    const step = await applyGuardedToolCall({
+      opts,
+      tc,
+      executeTool,
+      classifyTerminal,
+      feedback
     });
-    if (tc.toolName === "switch_mode") {
-      const meta = result.metadata as Record<string, unknown> | undefined;
-      if (meta?.applied === true) {
-        const next = parseAppliedMode(meta);
-        if (next) opts.currentMode.value = next;
-      } else if (meta?.needsConfirmation === true) {
-        pauseForUserInput = true;
-      }
-    } else if (tc.toolName === "ask_user") {
-      const meta = result.metadata as Record<string, unknown> | undefined;
-      if (meta?.needsUserInput === true) {
-        pauseForUserInput = true;
-      }
+    if (step.part) toolResultParts.push(step.part);
+    if (step.pauseForApproval) {
+      pauseForApproval = true;
+      approvalWait = step.approvalWait;
     }
-    toolResultParts.push({
-      type: "tool-result",
-      toolCallId: tc.toolCallId,
-      toolName: tc.toolName,
-      output: result.output,
-      success: result.success,
-      ...(result.metadata ? { metadata: result.metadata } : {})
-    });
+    if (step.pauseForUserInput) {
+      pauseForUserInput = true;
+      userInput = step.userInput;
+    }
   }
   await appendToolResultParts({
     short: opts.short,
@@ -215,7 +224,13 @@ async function runToolCallsRound(opts: {
     parts: toolResultParts,
     messages: opts.messages
   });
-  return { count: opts.toolCalls.length, pauseForUserInput };
+  return {
+    count: opts.toolCalls.length,
+    pauseForUserInput,
+    pauseForApproval,
+    ...(approvalWait ? { approvalWait } : {}),
+    ...(userInput ? { userInput } : {})
+  };
 }
 
 async function rejectTruncatedToolCalls(opts: {
@@ -226,7 +241,11 @@ async function rejectTruncatedToolCalls(opts: {
   toolCalls: ToolCallLike[];
   toolNameSet: Set<string>;
   messages?: LoopMessage[];
-}): Promise<{ count: number; pauseForUserInput: boolean }> {
+}): Promise<{
+  count: number;
+  pauseForUserInput: boolean;
+  pauseForApproval: boolean;
+}> {
   await appendAssistantToolInvocations(opts);
   const toolResultParts: unknown[] = [];
   for (const tc of opts.toolCalls) {
@@ -254,7 +273,11 @@ async function rejectTruncatedToolCalls(opts: {
     parts: toolResultParts,
     messages: opts.messages
   });
-  return { count: opts.toolCalls.length, pauseForUserInput: false };
+  return {
+    count: opts.toolCalls.length,
+    pauseForUserInput: false,
+    pauseForApproval: false
+  };
 }
 
 export async function applyToolStep(opts: {
@@ -268,7 +291,16 @@ export async function applyToolStep(opts: {
   toolNameSet: Set<string>;
   currentMode: { value: ChatAgentMode };
   messages?: LoopMessage[];
-}): Promise<{ count: number; pauseForUserInput: boolean }> {
+  approvedToolNames?: readonly string[];
+  terminalGrants?: TerminalGrants & { allowOnce?: string[] };
+  classifyTerminal?: ClassifyTerminalFn;
+}): Promise<{
+  count: number;
+  pauseForUserInput: boolean;
+  pauseForApproval: boolean;
+  approvalWait?: TaskWaitReason;
+  userInput?: Record<string, unknown>;
+}> {
   if (isLengthFinishReason(opts.finishReason)) {
     return rejectTruncatedToolCalls(opts);
   }
@@ -287,5 +319,8 @@ export type ReactLoopResult = {
   finalReasoningText: string;
   toolCallCount: number;
   pauseForUserInput: boolean;
+  pauseForApproval: boolean;
+  approvalWait?: TaskWaitReason;
+  userInput?: Record<string, unknown>;
   structuredOutput?: unknown;
 };

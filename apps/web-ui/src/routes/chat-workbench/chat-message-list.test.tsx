@@ -223,6 +223,56 @@ describe("ChatMessageList", () => {
     expect(screen.getByText("Tools expanded")).toBeTruthy();
   });
 
+  it("places the plan card before messages from later turns", () => {
+    render(
+      <ChatMessageList
+        scrollerRef={createRef<HTMLDivElement | null>()}
+        stickToBottomRef={{ current: true }}
+        sessionKind="workbench"
+        projectId="p1"
+        chatId="c1"
+        messages={[
+          {
+            id: "u1",
+            role: "user",
+            turnId: "plan-turn",
+            parts: [{ type: "text", text: "Deploy this repo" }]
+          },
+          {
+            id: "a1",
+            role: "assistant",
+            turnId: "build-turn",
+            parts: [{ type: "text", text: "Plan failed." }]
+          }
+        ]}
+        isStreaming={false}
+        streamingText=""
+        liveToolParts={[]}
+        status="ready"
+        error={null}
+        clearError={vi.fn()}
+        plan={{
+          goal: "Deploy",
+          turnId: "plan-turn",
+          status: "failed",
+          version: 1,
+          sections: [
+            {
+              title: "Plan Overview",
+              body: "Inspect, then deploy."
+            }
+          ],
+          tasks: []
+        }}
+      />
+    );
+    const card = screen.getByRole("region", { name: "Created Plan" });
+    const failure = screen.getByText("Plan failed.");
+    expect(
+      card.compareDocumentPosition(failure) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
+
   it("detects numbered plans", () => {
     expect(looksLikePlan("1. Install deps\n2. Start the app")).toBe(true);
     expect(looksLikePlan("Just a sentence.")).toBe(false);

@@ -1,5 +1,9 @@
 import { startChild, ParentClosePolicy } from "@temporalio/workflow";
-import type { ExecutionResult, TaskExecutionContext } from "@forge/core";
+import type {
+  ExecutionResult,
+  TaskExecutionContext,
+  TaskWaitReason
+} from "@forge/core";
 import type { InteractiveChatTurnArgs } from "../chatTurnHelpers.js";
 import { assistantTextForFinalize } from "../chatTurnHelpers.js";
 import type { PlanRunContext } from "../agentPlanTypes.js";
@@ -9,6 +13,8 @@ import type {
   ExecuteAgentTaskArgs,
   ExecuteAgentTaskResult
 } from "../executeAgentTaskWorkflow.js";
+import { FeedbackGate } from "../gates/feedbackGate.js";
+import { bindTerminalClassifier } from "../gates/terminalApproval.js";
 import { tryParseJsonObject } from "../jsonText.js";
 import { runToolRoundLoop } from "../reactLoop.js";
 import { buildTaskBrief } from "../taskBrief.js";
@@ -49,16 +55,35 @@ export async function runInlineAgentTask(opts: {
     outputSchema: opts.task.outputSchema
   });
   const toolNameSet = new Set<string>();
+
+  if (!opts.task.terminalAllowOnce) {
+    opts.task.terminalAllowOnce = [];
+  }
+  const allowOnce = opts.task.terminalAllowOnce;
   const loop = await runToolRoundLoop({
     deps: {
       short: react.short,
       llm: react.llm,
       tools: react.tools
     },
+    classifyTerminal: react.llm.classifyTerminalCommand
+      ? bindTerminalClassifier({
+          classify: react.llm.classifyTerminalCommand,
+          provider: opts.ctx.args.provider,
+          model: opts.ctx.args.model,
+          goal: opts.ctx.goal
+        })
+      : undefined,
     args: turnArgs,
     currentMode: { value: mode },
     toolNameSet,
     outputSchema: opts.task.outputSchema as Record<string, unknown> | undefined,
+    approvedToolNames: opts.task.approvedToolNames,
+    terminalGrants: {
+      allowAlways: opts.ctx.allowedTerminalCommands,
+      allowOnce,
+      rejected: opts.ctx.rejectedTerminalCommands
+    },
     seedMessages: [
       {
         id: `inline-${opts.task.id}-contract`,
@@ -81,6 +106,9 @@ function inlineLoopResult(opts: {
     toolCallCount: number;
     rounds: number;
     pauseForUserInput?: boolean;
+    pauseForApproval?: boolean;
+    approvalWait?: TaskWaitReason;
+    userInput?: Record<string, unknown>;
     structuredOutput?: unknown;
   };
 }): ExecutionResult {
@@ -90,19 +118,17 @@ function inlineLoopResult(opts: {
     reasoningText: loop.finalReasoningText,
     toolCallCount: loop.toolCallCount
   });
+  if (loop.pauseForApproval && loop.approvalWait) {
+    return { kind: "waiting", waitReason: loop.approvalWait };
+  }
   if (loop.pauseForUserInput) {
-    return {
-      kind: "waiting",
-      waitReason: {
-        kind: "ask_user",
-        payload: {
-          taskId: task.id,
-          rounds: loop.rounds,
-          toolCallCount: loop.toolCallCount,
-          finalText
-        }
-      }
-    };
+    return new FeedbackGate().pauseInline({
+      ...(loop.userInput ?? {}),
+      taskId: task.id,
+      rounds: loop.rounds,
+      toolCallCount: loop.toolCallCount,
+      finalText
+    });
   }
   if (task.outputSchema && loop.structuredOutput === undefined) {
     const parsed = tryParseJsonObject(finalText);
@@ -144,6 +170,9 @@ export async function runChildAgentTask(opts: {
     parentClosePolicy: ParentClosePolicy.PARENT_CLOSE_POLICY_REQUEST_CANCEL
   });
   const child = (await handle.result()) as ExecuteAgentTaskResult;
+  if (child.status !== "waiting") {
+    opts.task.terminalAllowOnce = undefined;
+  }
   if (child.status === "completed") {
     const structured =
       child.structuredOutput !== undefined
@@ -159,10 +188,23 @@ export async function runChildAgentTask(opts: {
     };
   }
   if (child.status === "waiting") {
+    const kind = child.waitReason?.kind;
+    if (
+      kind !== "approval" &&
+      kind !== "ask_user" &&
+      kind !== "mode_switch" &&
+      kind !== "merge_conflict"
+    ) {
+      return {
+        kind: "failed",
+        error: `child returned unknown wait kind: ${String(kind ?? "missing")}`,
+        failureKind: "validation"
+      };
+    }
     return {
       kind: "waiting",
       waitReason: {
-        kind: (child.waitReason?.kind as "ask_user") ?? "ask_user",
+        kind,
         payload: {
           ...(typeof child.waitReason?.payload === "object" &&
           child.waitReason?.payload
@@ -176,7 +218,11 @@ export async function runChildAgentTask(opts: {
     };
   }
   if (child.status === "cancelled") {
-    return { kind: "failed", error: child.error ?? "agent task cancelled" };
+    return {
+      kind: "failed",
+      error: child.error ?? "agent task cancelled",
+      failureKind: "cancelled"
+    };
   }
   return { kind: "failed", error: child.error ?? "agent task failed" };
 }

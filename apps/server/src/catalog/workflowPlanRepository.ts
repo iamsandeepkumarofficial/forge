@@ -1,11 +1,24 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  sql
+} from "drizzle-orm";
 import { getDb } from "@forge/db";
 import {
+  sessionMessages,
   workflowPlans,
   workflowTasks,
+  workflowTaskAttempts,
   type WorkflowPlan,
-  type WorkflowTask
+  type WorkflowTask,
+  type WorkflowTaskAttempt
 } from "@forge/db";
+import { currentPlanForLiveTurns } from "./planVisibility.js";
 import { sanitizeJsonForPg } from "./sanitizeJsonForPg.js";
 
 export class WorkflowPlanRepository {
@@ -15,8 +28,10 @@ export class WorkflowPlanRepository {
     turnId: string;
     workflowId: string;
     goal: string;
+    slug?: string;
     status?: WorkflowPlan["status"];
     version?: number;
+
     snapshot?: Record<string, unknown> | null;
   }): Promise<WorkflowPlan> {
     const db = getDb();
@@ -28,9 +43,10 @@ export class WorkflowPlanRepository {
         turnId: input.turnId,
         workflowId: input.workflowId,
         goal: input.goal,
+        slug: input.slug ?? "plan.md",
         status: input.status ?? "planned",
         version: input.version ?? 1,
-        snapshot: input.snapshot ? sanitizeJsonForPg(input.snapshot) : null
+        snapshot: null
       })
       .returning();
     return created as WorkflowPlan;
@@ -58,13 +74,44 @@ export class WorkflowPlanRepository {
 
   async getCurrentBySessionId(sessionId: string): Promise<WorkflowPlan | null> {
     const db = getDb();
-    const [row] = await db
+    const plans = await db
       .select()
       .from(workflowPlans)
       .where(eq(workflowPlans.sessionId, sessionId))
-      .orderBy(desc(workflowPlans.updatedAt))
-      .limit(1);
-    return (row as WorkflowPlan) ?? null;
+      .orderBy(desc(workflowPlans.updatedAt));
+    const live = await db
+      .select({ turnId: sessionMessages.turnId })
+      .from(sessionMessages)
+      .where(
+        and(
+          eq(sessionMessages.sessionId, sessionId),
+          isNull(sessionMessages.deletedAt),
+          isNotNull(sessionMessages.turnId)
+        )
+      );
+    return currentPlanForLiveTurns(
+      plans as WorkflowPlan[],
+      live.map((row) => row.turnId)
+    );
+  }
+
+  async deleteBySessionTurnIds(
+    sessionId: string,
+    turnIds: string[]
+  ): Promise<number> {
+    const unique = [...new Set(turnIds.filter((id) => id.trim()))];
+    if (unique.length === 0) return 0;
+    const db = getDb();
+    const deleted = await db
+      .delete(workflowPlans)
+      .where(
+        and(
+          eq(workflowPlans.sessionId, sessionId),
+          inArray(workflowPlans.turnId, unique)
+        )
+      )
+      .returning({ id: workflowPlans.id });
+    return deleted.length;
   }
 
   async update(
@@ -80,19 +127,17 @@ export class WorkflowPlanRepository {
       budgetStopReason: string | null;
       snapshot: Record<string, unknown> | null;
       goal: string;
+      slug: string;
     }>
   ): Promise<WorkflowPlan | null> {
     const db = getDb();
+    const { snapshot: _ignoredSnapshot, ...rest } = patch;
     const [updated] = await db
       .update(workflowPlans)
       .set({
-        ...patch,
-        snapshot:
-          patch.snapshot === undefined
-            ? undefined
-            : patch.snapshot
-              ? sanitizeJsonForPg(patch.snapshot)
-              : null,
+        ...rest,
+
+        ...(patch.snapshot !== undefined ? { snapshot: null } : {}),
         queuedFollowUp:
           patch.queuedFollowUp === undefined
             ? undefined
@@ -116,6 +161,7 @@ export class WorkflowPlanRepository {
       dependencies?: string[];
       status?: WorkflowTask["status"];
       idempotent?: boolean;
+      requiresApproval?: boolean;
       input?: unknown;
       inputSchema?: Record<string, unknown>;
       outputSchema?: Record<string, unknown>;
@@ -143,6 +189,7 @@ export class WorkflowPlanRepository {
           dependencies: t.dependencies ?? [],
           status: t.status ?? "pending",
           idempotent: t.idempotent ?? false,
+          requiresApproval: t.requiresApproval ?? false,
           input: t.input === undefined ? null : sanitizeJsonForPg(t.input),
           inputSchema: sanitizeJsonForPg(t.inputSchema ?? emptySchema),
           outputSchema: sanitizeJsonForPg(t.outputSchema ?? emptySchema),
@@ -157,6 +204,7 @@ export class WorkflowPlanRepository {
           dependencies: sql`excluded.dependencies`,
           status: sql`excluded.status`,
           idempotent: sql`excluded.idempotent`,
+          requiresApproval: sql`excluded.requires_approval`,
           input: sql`excluded.input`,
           inputSchema: sql`excluded.input_schema`,
           outputSchema: sql`excluded.output_schema`,
@@ -187,8 +235,11 @@ export class WorkflowPlanRepository {
     patch: Partial<{
       status: WorkflowTask["status"];
       waitReason: Record<string, unknown> | null;
+      input: unknown;
       output: unknown;
       error: string | null;
+      failureKind: string | null;
+      requiresApproval: boolean;
       attemptCount: number;
       childWorkflowId: string | null;
       worktreePath: string | null;
@@ -209,6 +260,12 @@ export class WorkflowPlanRepository {
             : patch.waitReason
               ? sanitizeJsonForPg(patch.waitReason)
               : null,
+        input:
+          patch.input === undefined
+            ? undefined
+            : patch.input === null
+              ? null
+              : sanitizeJsonForPg(patch.input),
         output:
           patch.output === undefined
             ? undefined
@@ -225,6 +282,116 @@ export class WorkflowPlanRepository {
       )
       .returning();
     return (updated as WorkflowTask) ?? null;
+  }
+
+  async insertTaskAttempt(input: {
+    planId: string;
+    version: number;
+    taskId: string;
+    attempt: number;
+    status?: WorkflowTaskAttempt["status"];
+    input?: unknown;
+    startedAt?: Date;
+  }): Promise<WorkflowTaskAttempt> {
+    const db = getDb();
+    const [created] = await db
+      .insert(workflowTaskAttempts)
+      .values({
+        planId: input.planId,
+        version: input.version,
+        taskId: input.taskId,
+        attempt: input.attempt,
+        status: input.status ?? "running",
+        input:
+          input.input === undefined ? null : sanitizeJsonForPg(input.input),
+        startedAt: input.startedAt ?? new Date()
+      })
+      .onConflictDoUpdate({
+        target: [
+          workflowTaskAttempts.planId,
+          workflowTaskAttempts.version,
+          workflowTaskAttempts.taskId,
+          workflowTaskAttempts.attempt
+        ],
+        set: {
+          status: sql`excluded.status`,
+          input: sql`excluded.input`,
+          startedAt: sql`excluded.started_at`,
+          finishedAt: null,
+          error: null,
+          failureKind: null,
+          output: null
+        }
+      })
+      .returning();
+    return created as WorkflowTaskAttempt;
+  }
+
+  async updateTaskAttempt(input: {
+    planId: string;
+    version: number;
+    taskId: string;
+    attempt: number;
+    patch: Partial<{
+      status: WorkflowTaskAttempt["status"];
+      failureKind: string | null;
+      input: unknown;
+      output: unknown;
+      error: string | null;
+      finishedAt: Date | null;
+    }>;
+  }): Promise<WorkflowTaskAttempt | null> {
+    const db = getDb();
+    const { planId, version, taskId, attempt, patch } = input;
+    const [updated] = await db
+      .update(workflowTaskAttempts)
+      .set({
+        status: patch.status,
+        failureKind: patch.failureKind,
+        error: patch.error,
+        finishedAt: patch.finishedAt,
+        input:
+          patch.input === undefined
+            ? undefined
+            : patch.input === null
+              ? null
+              : sanitizeJsonForPg(patch.input),
+        output:
+          patch.output === undefined
+            ? undefined
+            : patch.output === null
+              ? null
+              : sanitizeJsonForPg(patch.output)
+      })
+      .where(
+        and(
+          eq(workflowTaskAttempts.planId, planId),
+          eq(workflowTaskAttempts.version, version),
+          eq(workflowTaskAttempts.taskId, taskId),
+          eq(workflowTaskAttempts.attempt, attempt)
+        )
+      )
+      .returning();
+    return (updated as WorkflowTaskAttempt) ?? null;
+  }
+
+  async listTaskAttempts(input: {
+    planId: string;
+    version: number;
+    taskId: string;
+  }): Promise<WorkflowTaskAttempt[]> {
+    const db = getDb();
+    return db
+      .select()
+      .from(workflowTaskAttempts)
+      .where(
+        and(
+          eq(workflowTaskAttempts.planId, input.planId),
+          eq(workflowTaskAttempts.version, input.version),
+          eq(workflowTaskAttempts.taskId, input.taskId)
+        )
+      )
+      .orderBy(asc(workflowTaskAttempts.attempt));
   }
 
   async countRunningAgentTasks(): Promise<number> {

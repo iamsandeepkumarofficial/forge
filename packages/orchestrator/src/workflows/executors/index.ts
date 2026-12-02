@@ -5,13 +5,12 @@ export type {
   ExecutorCall,
   ExecutorResumeCall
 } from "./types.js";
-export type { ExecuteDirectToolFn } from "./tool.js";
+export type { ExecuteToolFn, ClassifyTerminalFn } from "./tool.js";
 export {
   isResumableExecutor,
   decisionOf,
   toolNameFromInput,
   toolArgsFromInput,
-  toolNeedsApproval,
   waitingApproval
 } from "./types.js";
 export {

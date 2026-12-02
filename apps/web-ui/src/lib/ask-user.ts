@@ -124,23 +124,32 @@ function hasAnswerAfter(
   return false;
 }
 
+export function listPendingAskUsers(options: {
+  messages: UiChatMessage[];
+  liveToolParts: ToolPart[];
+  dismissedIds: ReadonlySet<string>;
+}): AskUserProposal[] {
+  const indexed = collectIndexedProposals(
+    options.messages,
+    options.liveToolParts
+  );
+  const pending: AskUserProposal[] = [];
+  for (const { proposal, atIndex } of indexed) {
+    const key = askUserProposalKey(proposal);
+    if (options.dismissedIds.has(key)) continue;
+    if (hasAnswerAfter(options.messages, atIndex)) continue;
+    pending.push(proposal);
+  }
+  return pending;
+}
+
 export function findPendingAskUser(options: {
   messages: UiChatMessage[];
   liveToolParts: ToolPart[];
   dismissedIds: ReadonlySet<string>;
 }): AskUserProposal | null {
-  const indexed = collectIndexedProposals(
-    options.messages,
-    options.liveToolParts
-  );
-  for (let i = indexed.length - 1; i >= 0; i--) {
-    const { proposal, atIndex } = indexed[i]!;
-    const key = askUserProposalKey(proposal);
-    if (options.dismissedIds.has(key)) continue;
-    if (hasAnswerAfter(options.messages, atIndex)) continue;
-    return proposal;
-  }
-  return null;
+  const pending = listPendingAskUsers(options);
+  return pending.length > 0 ? pending[pending.length - 1]! : null;
 }
 
 export function askUserProposalKey(proposal: AskUserProposal): string {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { draftToTasks } from "./agentWorkflowModel.js";
 import { createPlanRunContext } from "./agentPlanLoop.js";
-import { launchReadyTasks, resumeWaitingTask } from "./agentPlanLaunch.js";
+import { launchReadyTasks, resumeWaitingTask } from "./agentPlanDispatch.js";
 import { ExecutorRegistry, HumanExecutor } from "./executors/index.js";
 import { withSchemas } from "./testTaskDraft.js";
 

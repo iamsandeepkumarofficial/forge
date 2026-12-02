@@ -149,10 +149,7 @@ export type GetWorkspaceHealthInput = z.infer<
 >;
 
 export const setupProjectInfraInputSchema = z.object({
-  engineId: z.enum(["postgres", "mongo"]),
-  userApproved: z
-    .boolean()
-    .describe("Must be true only after the user explicitly approved.")
+  engineId: z.enum(["postgres", "mongo"])
 });
 export type SetupProjectInfraInput = z.infer<
   typeof setupProjectInfraInputSchema
@@ -164,9 +161,6 @@ export const installProjectInfraInputSchema = z.object({
     .describe(
       "Installable dependency id from the adapter registry (e.g. node, mongo, postgres). Use node + version for Node — never node-20."
     ),
-  userApproved: z
-    .boolean()
-    .describe("Must be true only after the user explicitly approved."),
   version: z
     .string()
     .optional()

@@ -55,9 +55,20 @@ describe("agentPlanClassify", () => {
     const tasks = draftToTasks(draft);
     tasks[0]!.status = "failed";
     tasks[0]!.attemptCount = 1;
+    tasks[0]!.failureKind = "transient";
     tasks[1]!.status = "failed";
+    tasks[1]!.failureKind = "transient";
     const retryable = retryableFailedTasks(tasks);
     assert.equal(retryable[0]?.id, "inspect");
+  });
+
+  it("does not retry rejected failures", () => {
+    const tasks = draftToTasks(draft);
+    tasks[0]!.status = "failed";
+    tasks[0]!.attemptCount = 1;
+    tasks[0]!.idempotent = true;
+    tasks[0]!.failureKind = "rejected";
+    assert.equal(retryableFailedTasks(tasks).length, 0);
   });
 
   it("keeps completed ids across a replan", () => {

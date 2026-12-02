@@ -33,9 +33,12 @@ export function useWorkbenchDocs() {
     setDocs((current) => upsertDocTab(current, tab));
     setActiveRight(tab.id);
   }, []);
-  const openPlan = useCallback(() => {
-    const tab = planTab();
-    setDocs((current) => upsertDocTab(current, tab));
+  const openPlan = useCallback((fileName?: string) => {
+    const tab = planTab(fileName ?? "plan.md");
+    setDocs((current) => {
+      const withoutPlan = current.filter((d) => d.id !== tab.id);
+      return upsertDocTab(withoutPlan, tab);
+    });
     setActiveRight(tab.id);
   }, []);
   const closeTab = useCallback((id: string) => {

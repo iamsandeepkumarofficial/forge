@@ -54,6 +54,11 @@ describe("WorkflowPlanRepository", () => {
           select: () => chain([created]),
           update: () => chain([created])
         }),
+        sessionMessages: {
+          sessionId: "sessionId",
+          turnId: "turnId",
+          deletedAt: "deletedAt"
+        },
         workflowPlans: {
           id: "id",
           sessionId: "sessionId",
@@ -66,6 +71,11 @@ describe("WorkflowPlanRepository", () => {
           version: "version",
           status: "status",
           executor: "executor"
+        },
+        workflowTaskAttempts: {
+          planId: "planId",
+          taskId: "taskId",
+          attempt: "attempt"
         }
       }
     });

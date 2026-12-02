@@ -39,7 +39,27 @@ export type SendChatPaneTextOptions = {
   onAppliedMode?: (mode: ComposerAgentMode) => void;
   onPlanEvent?: (eventType: string, payload: Record<string, unknown>) => void;
   truncateFromMessageId?: string;
+  onMessagesTruncated?: (
+    remaining: UiChatMessage[],
+    removed: UiChatMessage[]
+  ) => void;
 };
+
+export function planAfterMessageTruncate<
+  T extends { turnId?: string | null }
+>(input: {
+  plan: T | null;
+  remaining: ReadonlyArray<{ turnId?: string | null }>;
+  removed: ReadonlyArray<{ turnId?: string | null }>;
+}): T | null {
+  const { plan, remaining, removed } = input;
+  if (!plan) return null;
+  const turnId = plan.turnId;
+  if (!turnId) return removed.length > 0 ? null : plan;
+  if (remaining.some((message) => message.turnId === turnId)) return plan;
+  if (removed.some((message) => message.turnId === turnId)) return null;
+  return plan;
+}
 
 function beginOptimisticSend(options: SendChatPaneTextOptions, text: string) {
   options.setInput("");
@@ -56,14 +76,6 @@ function beginOptimisticSend(options: SendChatPaneTextOptions, text: string) {
       parts: [{ type: "text", text }]
     }
   ]);
-}
-
-function truncateLocalMessages(
-  prev: UiChatMessage[],
-  messageId: string
-): UiChatMessage[] {
-  const idx = prev.findIndex((m) => m.id === messageId);
-  return idx >= 0 ? prev.slice(0, idx) : prev;
 }
 
 async function queueFollowUpWhileStreaming(
@@ -98,6 +110,27 @@ function reloadSessionMessages(options: SendChatPaneTextOptions): void {
     .catch(() => undefined);
 }
 
+async function truncateBeforeSend(
+  options: SendChatPaneTextOptions
+): Promise<boolean> {
+  const messageId = options.truncateFromMessageId;
+  if (!messageId) return true;
+  try {
+    await deleteSessionMessagesFrom(options.sessionId, messageId);
+  } catch (err) {
+    options.setError(err instanceof Error ? err : new Error(String(err)));
+    return false;
+  }
+  options.setMessages((prev) => {
+    const idx = prev.findIndex((message) => message.id === messageId);
+    const remaining = idx >= 0 ? prev.slice(0, idx) : prev;
+    const removed = idx >= 0 ? prev.slice(idx) : [];
+    options.onMessagesTruncated?.(remaining, removed);
+    return remaining;
+  });
+  return true;
+}
+
 export async function sendChatPaneText(
   options: SendChatPaneTextOptions
 ): Promise<void> {
@@ -108,20 +141,7 @@ export async function sendChatPaneText(
   if (!text) return;
   const isQueue = options.status === "streaming";
   if (options.status !== "ready" && !isQueue) return;
-  if (options.truncateFromMessageId) {
-    try {
-      await deleteSessionMessagesFrom(
-        options.sessionId,
-        options.truncateFromMessageId
-      );
-    } catch (err) {
-      options.setError(err instanceof Error ? err : new Error(String(err)));
-      return;
-    }
-    options.setMessages((prev) =>
-      truncateLocalMessages(prev, options.truncateFromMessageId as string)
-    );
-  }
+  if (!(await truncateBeforeSend(options))) return;
   if (isQueue) {
     await queueFollowUpWhileStreaming(options, text);
     return;

@@ -18,6 +18,7 @@ function taskState(partial: Partial<TaskState> & { id: string }): TaskState {
     dependencies: [],
     status: "running",
     idempotent: true,
+    requiresApproval: false,
     attemptCount: 1,
     waitReason: null,
     inputSchema: schema,
@@ -162,7 +163,7 @@ describe("AgentExecutor", () => {
           }
         },
         tools: {
-          executeChatTool: async () => {
+          executeTool: async () => {
             throw new Error("tools should not run in this test");
           }
         }

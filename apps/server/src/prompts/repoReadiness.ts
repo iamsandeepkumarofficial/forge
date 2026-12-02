@@ -207,7 +207,7 @@ export function formatPlatformOpsBlock(options: {
     "## Starting apps",
     "- Identify stack from `## Workspace repos` / inventory, then `invoke_skill` for that stack. Skills own install, package manager, and how the app binds PORT/HOST.",
     "- Confirm dependencies are installed before preview (follow the skill). Long-running app servers must use `preview_start`, not `run_terminal`.",
-    `- Fill empty env via \`ask_user\` then \`upsert_workspace_parameter\`. For Postgres/Mongo: \`ask_user\` → \`setup_project_infra\` with \`userApproved: true\`; on missing host binaries use \`install_project_infra\` then retry. ${appDbInjectionHint()}`,
+    `- Fill empty env via \`ask_user\` then \`upsert_workspace_parameter\`. For Postgres/Mongo call \`setup_project_infra\` (the approval gate pauses it); on missing host binaries use \`install_project_infra\` then retry. ${appDbInjectionHint()}`,
     "- Register apps with `upsert_launch_app` (if missing) then `preview_start`.",
     "- Start backends before frontends when `dependsOn` or health says so.",
     isWorkspace

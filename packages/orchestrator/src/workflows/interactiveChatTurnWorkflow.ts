@@ -9,6 +9,7 @@ import {
   type InteractiveChatTurnResult
 } from "./chatTurnHelpers.js";
 import { assistantPartsForStep, runToolRoundLoop } from "./reactLoop.js";
+import { bindTerminalClassifier } from "./gates/terminalApproval.js";
 
 export type {
   ChatAgentMode,
@@ -114,6 +115,12 @@ export async function interactiveChatTurnWorkflow(
         llm: llmActivities(args.provider),
         tools
       },
+      classifyTerminal: bindTerminalClassifier({
+        classify: llmActivities(args.provider).classifyTerminalCommand,
+        provider: args.provider,
+        model: args.model,
+        goal: args.userText
+      }),
       args,
       currentMode: { value: args.mode },
       toolNameSet

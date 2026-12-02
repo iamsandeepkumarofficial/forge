@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   askUserProposalKey,
-  findPendingAskUser,
+  listPendingAskUsers,
   type AskUserProposal
 } from "../../lib/ask-user.js";
 import type { ToolPart } from "../../lib/tool-display.js";
@@ -38,6 +38,7 @@ export function usePendingAskUser(options: {
   liveToolParts: ToolPart[];
 }): {
   pending: AskUserProposal | null;
+  pendingAll: AskUserProposal[];
   onDismissAskUser: () => void;
   dismissAskUser: (proposal: AskUserProposal) => void;
 } {
@@ -50,15 +51,17 @@ export function usePendingAskUser(options: {
       setDismissedIds(loadDismissed(sessionId));
     });
   }, [sessionId]);
-  const pending = useMemo(
+  const pendingAll = useMemo(
     () =>
-      findPendingAskUser({
+      listPendingAskUsers({
         messages,
         liveToolParts,
         dismissedIds
       }),
     [messages, liveToolParts, dismissedIds]
   );
+  const pending =
+    pendingAll.length > 0 ? pendingAll[pendingAll.length - 1]! : null;
   const dismissAskUser = (proposal: AskUserProposal) => {
     setDismissedIds((prev) => {
       const next = new Set(prev);
@@ -69,6 +72,7 @@ export function usePendingAskUser(options: {
   };
   return {
     pending,
+    pendingAll,
     onDismissAskUser: () => {
       if (!pending) return;
       dismissAskUser(pending);

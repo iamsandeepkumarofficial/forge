@@ -32,7 +32,7 @@ export function isResumableExecutor(
 
 export type HumanDecision = "approve" | "reject" | "skip";
 
-export function decisionOf(payload: unknown): HumanDecision {
+export function decisionOf(payload: unknown): HumanDecision | null {
   if (payload && typeof payload === "object") {
     const decision = (payload as { decision?: unknown }).decision;
     if (
@@ -43,7 +43,7 @@ export function decisionOf(payload: unknown): HumanDecision {
       return decision;
     }
   }
-  return "approve";
+  return null;
 }
 
 export function toolNameFromInput(input: unknown): string | null {
@@ -65,10 +65,6 @@ export function toolArgsFromInput(input: unknown): Record<string, unknown> {
     return args as Record<string, unknown>;
   }
   return {};
-}
-
-export function toolNeedsApproval(toolName: string): boolean {
-  return /install|deploy|rm\b|delete|drop|migrate|switch_mode/i.test(toolName);
 }
 
 export function waitingApproval(payload?: unknown): ExecutionResult {

@@ -160,10 +160,11 @@ export function resolveTaskInput(opts: {
   const mappings = opts.mappings ?? [];
 
   if (opts.dependencyIds.length === 0) {
-    return {
-      ok: true,
-      input: opts.staticInput !== undefined ? opts.staticInput : {}
-    };
+    const staticInput =
+      opts.staticInput === undefined || opts.staticInput === null
+        ? {}
+        : opts.staticInput;
+    return { ok: true, input: staticInput };
   }
 
   if (mappings.length === 0) {

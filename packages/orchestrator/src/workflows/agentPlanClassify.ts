@@ -1,4 +1,8 @@
-import { shouldRetryTask, type TaskStatus } from "@forge/core";
+import {
+  isTerminalFailureKind,
+  shouldRetryTask,
+  type TaskStatus
+} from "@forge/core";
 import type { TaskState } from "./agentWorkflowModel.js";
 
 export type TaskBuckets = {
@@ -33,12 +37,39 @@ export function applyAnswerToTasks(opts: {
 
 export function retryableFailedTasks(tasks: TaskState[]): TaskState[] {
   return tasks.filter((t) => {
+    if (t.status !== "failed") return false;
     const decision = shouldRetryTask({
       idempotent: t.idempotent,
-      attemptCount: t.attemptCount
+      attemptCount: t.attemptCount,
+      failureKind: t.failureKind,
+      reachedRunning: t.attemptCount > 0
     });
     return decision.action === "retry";
   });
+}
+
+export function pendingBlockedOnlyByFailed(opts: {
+  tasks: TaskState[];
+  failedIds: Set<string>;
+}): TaskState[] {
+  const completed = new Set(
+    opts.tasks.filter((t) => t.status === "completed").map((t) => t.id)
+  );
+  return opts.tasks.filter((t) => {
+    if (t.status !== "pending") return false;
+    const deps = t.dependencies;
+    if (deps.length === 0) return false;
+    return (
+      deps.every((d) => completed.has(d) || opts.failedIds.has(d)) &&
+      deps.some((d) => opts.failedIds.has(d))
+    );
+  });
+}
+
+export function hasTerminalFailures(tasks: TaskState[]): boolean {
+  return tasks.some(
+    (t) => t.status === "failed" && isTerminalFailureKind(t.failureKind)
+  );
 }
 
 export function keepCompletedOnReplan(opts: {
@@ -69,7 +100,8 @@ export function formatPlanMarkdown(opts: {
       ? ` _(depends on: ${t.dependencies.join(", ")})_`
       : "";
     const rationale = t.rationale ? `\n   - _${t.rationale}_` : "";
-    return `${i + 1}. **${t.id}** (${t.executor}) — ${t.description}${deps}${rationale}`;
+    const approval = t.requiresApproval ? " [approval]" : "";
+    return `${i + 1}. **${t.id}** (${t.executor}${approval}) — ${t.description}${deps}${rationale}`;
   });
   return [
     "## Plan",
@@ -111,6 +143,7 @@ export function tasksForPersist(tasks: TaskState[]) {
     dependencies: t.dependencies,
     status: t.status,
     idempotent: t.idempotent,
+    requiresApproval: t.requiresApproval ?? false,
     ...(t.isolation ? { isolation: t.isolation } : {}),
     ...(t.rationale ? { rationale: t.rationale } : {}),
     inputSchema: t.inputSchema,

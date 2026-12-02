@@ -1,19 +1,100 @@
 import type { Request, Response } from "express";
-import { WorkflowPlanRepository } from "../../catalog/workflowPlanRepository.js";
-import { ChatFeatureRepository } from "../../catalog/chatFeatureRepository.js";
 import {
-  ensureTaskWorktree,
-  mergeTaskWorktree,
-  worktreeWorkDir
-} from "../../projects/localWorktree.js";
+  TASK_FAILURE_KINDS,
+  TASK_STATUSES,
+  type TaskFailureKind,
+  type TaskStatus
+} from "@forge/core";
+import { WorkflowPlanRepository } from "../../catalog/workflowPlanRepository.js";
+import { readPlanMarkdownFromWorkspace } from "../../projects/planMarkdownFs.js";
+import { planSlugFromGoal } from "../../projects/planMarkdown.js";
 import type { WorkflowPlan, WorkflowTask } from "@forge/db";
 
 const N_400 = 400;
 const N_404 = 404;
+const N_409 = 409;
 const N_500 = 500;
 
-function repo() {
+const TASK_STATUS_SET = new Set<string>(TASK_STATUSES);
+const FAILURE_KIND_SET = new Set<string>(TASK_FAILURE_KINDS);
+
+export function parseTaskStatus(
+  value: unknown
+): TaskStatus | undefined | "invalid" {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !TASK_STATUS_SET.has(value))
+    return "invalid";
+  return value as TaskStatus;
+}
+
+export function parseFailureKind(
+  value: unknown
+): TaskFailureKind | null | undefined | "invalid" {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "string" || !FAILURE_KIND_SET.has(value)) {
+    return "invalid";
+  }
+  return value as TaskFailureKind;
+}
+
+export function parsePositiveInt(value: unknown): number | null {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(n) || n < 1) return null;
+  return n;
+}
+
+export function workflowPlans() {
   return new WorkflowPlanRepository();
+}
+
+function repo() {
+  return workflowPlans();
+}
+
+function optionalText(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return String(value);
+}
+
+function optionalDate(value: unknown): Date | null | undefined {
+  if (value === undefined) return undefined;
+  if (!value) return null;
+  return new Date(String(value));
+}
+
+function taskPatchFromBody(input: {
+  body: Record<string, unknown>;
+  status: ReturnType<typeof parseTaskStatus>;
+  failureKind: ReturnType<typeof parseFailureKind>;
+}) {
+  const { body } = input;
+  const status = input.status === "invalid" ? undefined : input.status;
+  const failureKind =
+    input.failureKind === "invalid" ? undefined : input.failureKind;
+  return {
+    status,
+    waitReason:
+      body.waitReason === undefined
+        ? undefined
+        : ((body.waitReason as Record<string, unknown> | null) ?? null),
+    input: body.input,
+    output: body.output,
+    error: optionalText(body.error),
+    failureKind,
+    requiresApproval:
+      typeof body.requiresApproval === "boolean"
+        ? body.requiresApproval
+        : undefined,
+    attemptCount:
+      typeof body.attemptCount === "number" ? body.attemptCount : undefined,
+    childWorkflowId: optionalText(body.childWorkflowId),
+    worktreePath: optionalText(body.worktreePath),
+    streamTurnId: optionalText(body.streamTurnId),
+    startedAt: optionalDate(body.startedAt),
+    finishedAt: optionalDate(body.finishedAt)
+  };
 }
 
 export async function handleCreateOrUpdatePlan(options: {
@@ -33,19 +114,24 @@ export async function handleCreateOrUpdatePlan(options: {
       });
       return;
     }
-    const existing = await repo().getByTurnId(turnId);
+    const slugFromBody =
+      typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : "";
+    const explicitId =
+      typeof body.id === "string" && body.id.trim() ? body.id.trim() : "";
+
+    const existingById = explicitId ? await repo().getById(explicitId) : null;
+    const existing = existingById ?? (await repo().getByTurnId(turnId));
     let plan: WorkflowPlan;
     if (existing) {
       const updated = await repo().update(existing.id, {
         goal,
+        ...(slugFromBody ? { slug: slugFromBody } : {}),
         status: (body.status as WorkflowPlan["status"]) ?? undefined,
         version: typeof body.version === "number" ? body.version : undefined,
         replanCount:
           typeof body.replanCount === "number" ? body.replanCount : undefined,
-        snapshot:
-          body.snapshot === undefined
-            ? undefined
-            : ((body.snapshot as Record<string, unknown> | null) ?? null),
+
+        snapshot: null,
         workingMs:
           typeof body.workingMs === "number" ? body.workingMs : undefined,
         llmTokens:
@@ -73,10 +159,10 @@ export async function handleCreateOrUpdatePlan(options: {
         turnId,
         workflowId,
         goal,
+        slug: slugFromBody || planSlugFromGoal(goal),
         status: (body.status as WorkflowPlan["status"]) ?? "planned",
         version: typeof body.version === "number" ? body.version : 1,
-        snapshot:
-          (body.snapshot as Record<string, unknown> | null | undefined) ?? null
+        snapshot: null
       });
     }
     res.json({ plan });
@@ -100,12 +186,87 @@ export async function handleGetPlan(options: {
       return;
     }
     const tasks = await repo().listTasks(plan.id, plan.version);
-    res.json({ plan, tasks });
+    const fromFile = await readPlanMarkdownFromWorkspace({
+      sessionId: plan.sessionId,
+      slug: plan.slug
+    });
+    const hydrated = hydratePlanRowFromMarkdown({ plan, tasks, fromFile });
+    res.json({
+      plan: hydrated.plan,
+      tasks: hydrated.tasks,
+      ...(fromFile ? { markdown: fromFile.markdown } : {})
+    });
   } catch (err) {
     res
       .status(N_500)
       .json({ error: err instanceof Error ? err.message : String(err) });
   }
+}
+
+function hydratePlanRowFromMarkdown(input: {
+  plan: WorkflowPlan;
+  tasks: WorkflowTask[];
+  fromFile: Awaited<ReturnType<typeof readPlanMarkdownFromWorkspace>>;
+}): {
+  plan: Record<string, unknown>;
+  tasks: Array<Record<string, unknown>>;
+} {
+  const { plan, tasks, fromFile } = input;
+  const parsed = fromFile?.parsed;
+  const byId = new Map((parsed?.tasks ?? []).map((t) => [t.id, t]));
+  const hydratedTasks = tasks.map((t) => {
+    const fromMd = byId.get(t.id);
+    return {
+      ...t,
+      ...(fromMd
+        ? {
+            description: fromMd.description,
+            executor: fromMd.executor,
+            requiresApproval: fromMd.requiresApproval,
+            dependencies: fromMd.dependencies,
+            ...(fromMd.rationale ? { rationale: fromMd.rationale } : {})
+          }
+        : {})
+    };
+  });
+
+  for (const mdTask of parsed?.tasks ?? []) {
+    if (tasks.some((t) => t.id === mdTask.id)) continue;
+    hydratedTasks.push({
+      id: mdTask.id,
+      description: mdTask.description,
+      executor: mdTask.executor,
+      dependencies: mdTask.dependencies,
+      status: "pending",
+      idempotent: false,
+      requiresApproval: mdTask.requiresApproval,
+      attemptCount: 0,
+      waitReason: null,
+      ...(mdTask.rationale ? { rationale: mdTask.rationale } : {})
+    });
+  }
+  return {
+    plan: {
+      id: plan.id,
+      sessionId: plan.sessionId,
+      turnId: plan.turnId,
+      workflowId: plan.workflowId,
+      goal: parsed?.goal || plan.goal,
+      slug: plan.slug,
+      status: plan.status,
+      version: plan.version,
+      replanCount: plan.replanCount,
+      workingMs: plan.workingMs,
+      llmTokens: plan.llmTokens,
+      costUsd: plan.costUsd,
+      queuedFollowUp: plan.queuedFollowUp,
+      budgetStopReason: plan.budgetStopReason,
+      snapshot: null,
+      ...(parsed?.sections?.length ? { sections: parsed.sections } : {}),
+      ...(fromFile ? { markdown: fromFile.markdown } : {})
+    },
+    tasks: hydratedTasks
+  };
 }
 
 export async function handlePutPlanTasks(options: {
@@ -124,6 +285,7 @@ export async function handlePutPlanTasks(options: {
         dependencies?: string[];
         status?: WorkflowTask["status"];
         idempotent?: boolean;
+        requiresApproval?: boolean;
         input?: unknown;
       }>;
     };
@@ -151,126 +313,37 @@ export async function handlePatchPlanTask(options: {
       typeof body.version === "number"
         ? body.version
         : Number(body.version ?? 1);
+    const current = (await repo().listTasks(planId, version)).find(
+      (t) => t.id === taskId
+    );
+    if (
+      current?.status === "cancelled" &&
+      body.status !== undefined &&
+      body.status !== "cancelled"
+    ) {
+      res.status(N_409).json({
+        error: "cancelled_task_immutable",
+        task: current
+      });
+      return;
+    }
+    const status = parseTaskStatus(body.status);
+    if (status === "invalid") {
+      res.status(N_400).json({ error: "invalid status" });
+      return;
+    }
+    const failureKind = parseFailureKind(body.failureKind);
+    if (failureKind === "invalid") {
+      res.status(N_400).json({ error: "invalid failureKind" });
+      return;
+    }
     const task = await repo().updateTask({
       planId,
       version,
       taskId,
-      patch: {
-        status: body.status as WorkflowTask["status"] | undefined,
-        waitReason:
-          body.waitReason === undefined
-            ? undefined
-            : ((body.waitReason as Record<string, unknown> | null) ?? null),
-        output: body.output,
-        error:
-          body.error === undefined
-            ? undefined
-            : body.error === null
-              ? null
-              : String(body.error),
-        attemptCount:
-          typeof body.attemptCount === "number" ? body.attemptCount : undefined,
-        childWorkflowId:
-          body.childWorkflowId === undefined
-            ? undefined
-            : body.childWorkflowId === null
-              ? null
-              : String(body.childWorkflowId),
-        worktreePath:
-          body.worktreePath === undefined
-            ? undefined
-            : body.worktreePath === null
-              ? null
-              : String(body.worktreePath),
-        streamTurnId:
-          body.streamTurnId === undefined
-            ? undefined
-            : body.streamTurnId === null
-              ? null
-              : String(body.streamTurnId),
-        startedAt:
-          body.startedAt === undefined
-            ? undefined
-            : body.startedAt
-              ? new Date(String(body.startedAt))
-              : null,
-        finishedAt:
-          body.finishedAt === undefined
-            ? undefined
-            : body.finishedAt
-              ? new Date(String(body.finishedAt))
-              : null
-      }
+      patch: taskPatchFromBody({ body, status, failureKind })
     });
     res.json({ task });
-  } catch (err) {
-    res
-      .status(N_500)
-      .json({ error: err instanceof Error ? err.message : String(err) });
-  }
-}
-
-export async function handleCountRunningAgentTasks(options: {
-  res: Response;
-}): Promise<void> {
-  try {
-    const count = await repo().countRunningAgentTasks();
-    options.res.json({ count });
-  } catch (err) {
-    options.res
-      .status(N_500)
-      .json({ error: err instanceof Error ? err.message : String(err) });
-  }
-}
-
-export async function handleEnsureTaskWorktree(options: {
-  req: Request;
-  res: Response;
-}): Promise<void> {
-  const { req, res } = options;
-  try {
-    const sessionId = String(req.body?.sessionId ?? "");
-    const taskId = String(req.body?.taskId ?? "");
-    if (!sessionId || !taskId) {
-      res.status(N_400).json({ error: "sessionId and taskId required" });
-      return;
-    }
-    const features = new ChatFeatureRepository();
-    const card = await features.getBySessionId(sessionId);
-    const projectId = card?.projectId ?? "unknown";
-    const sessionWorkDir = worktreeWorkDir(projectId, sessionId);
-    const result = await ensureTaskWorktree({ sessionWorkDir, taskId });
-    res.json(result);
-  } catch (err) {
-    res
-      .status(N_500)
-      .json({ error: err instanceof Error ? err.message : String(err) });
-  }
-}
-
-export async function handleMergeTaskWorktree(options: {
-  req: Request;
-  res: Response;
-}): Promise<void> {
-  const { req, res } = options;
-  try {
-    const sessionId = String(req.body?.sessionId ?? "");
-    const taskWorktreePath = String(req.body?.taskWorktreePath ?? "");
-    if (!sessionId || !taskWorktreePath) {
-      res
-        .status(N_400)
-        .json({ error: "sessionId and taskWorktreePath required" });
-      return;
-    }
-    const features = new ChatFeatureRepository();
-    const card = await features.getBySessionId(sessionId);
-    const projectId = card?.projectId ?? "unknown";
-    const sessionWorkDir = worktreeWorkDir(projectId, sessionId);
-    const result = await mergeTaskWorktree({
-      sessionWorkDir,
-      taskWorktreePath
-    });
-    res.json(result);
   } catch (err) {
     res
       .status(N_500)

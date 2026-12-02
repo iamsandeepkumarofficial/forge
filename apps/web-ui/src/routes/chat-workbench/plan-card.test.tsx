@@ -1,6 +1,49 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { PlanCard, planCardFromSnapshot } from "./plan-card";
+import { PlanCard } from "./plan-card-body";
+import {
+  formatPlanMarkdown,
+  planCardFromSnapshot,
+  planMarkdownFileName
+} from "./plan-card";
+
+describe("plan markdown helpers", () => {
+  it("slugifies the goal into a .md file name", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Ship login!",
+      status: "planned",
+      version: 1,
+      tasks: []
+    });
+    expect(planMarkdownFileName(plan)).toBe("ship-login.md");
+    expect(planMarkdownFileName(null)).toBe("plan.md");
+  });
+
+  it("formats static markdown without live task status", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Ship login",
+      sections: [{ title: "Problem", body: "No session boundary" }],
+      status: "running",
+      version: 1,
+      tasks: [
+        {
+          id: "inspect",
+          description: "Inspect auth",
+          executor: "agent",
+          rationale: "Map what exists first",
+          status: "waiting",
+          requiresApproval: true
+        }
+      ]
+    });
+    const md = formatPlanMarkdown(plan!);
+    expect(md).toContain("**Goal:** Ship login");
+    expect(md).toContain("**Problem:** No session boundary");
+    expect(md).toContain("**inspect** (agent [approval])");
+    expect(md).toContain("Map what exists first");
+    expect(md).not.toContain("waiting");
+  });
+});
 
 describe("PlanCard", () => {
   it("renders goal and task statuses", () => {
@@ -100,6 +143,90 @@ describe("PlanCard", () => {
     });
     render(<PlanCard plan={plan!} onBuild={() => undefined} />);
     expect(screen.queryByRole("button", { name: "Build" })).toBeNull();
+  });
+
+  it("shows Approve and Reject for requiresApproval waits", async () => {
+    const onHumanAnswer = vi.fn();
+    const plan = planCardFromSnapshot({
+      goal: "Deploy",
+      status: "waiting",
+      version: 1,
+      tasks: [
+        {
+          id: "deploy",
+          description: "Deploy to staging",
+          status: "waiting",
+          executor: "agent",
+          requiresApproval: true,
+          waitReason: { kind: "approval" },
+          attemptCount: 0
+        }
+      ]
+    });
+    render(<PlanCard plan={plan!} onHumanAnswer={onHumanAnswer} />);
+    expect(screen.getByText(/Approval required/)).toBeTruthy();
+    await act(async () => {
+      screen.getByRole("button", { name: "Reject" }).click();
+    });
+    expect(onHumanAnswer).toHaveBeenCalledWith({
+      taskId: "deploy",
+      decision: "reject",
+      payload: {}
+    });
+  });
+
+  it("keeps a terminal command off the plan card", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Deploy",
+      status: "waiting",
+      version: 1,
+      tasks: [
+        {
+          id: "deploy",
+          description: "Push staging",
+          status: "waiting",
+          executor: "agent",
+          waitReason: {
+            kind: "approval",
+            payload: {
+              toolName: "run_terminal",
+              command: "git push origin staging"
+            }
+          },
+          attemptCount: 0
+        }
+      ]
+    });
+    render(<PlanCard plan={plan!} onHumanAnswer={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Allow always" })).toBeNull();
+  });
+
+  it("labels rejected and timed out failures", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Deploy",
+      status: "failed",
+      version: 1,
+      tasks: [
+        {
+          id: "deploy",
+          description: "Deploy",
+          status: "failed",
+          failureKind: "rejected",
+          attemptCount: 1
+        },
+        {
+          id: "gate",
+          description: "Gate",
+          status: "failed",
+          failureKind: "timed_out",
+          attemptCount: 1
+        }
+      ]
+    });
+    render(<PlanCard plan={plan!} />);
+    expect(screen.getByText("Rejected")).toBeTruthy();
+    expect(screen.getByText("Timed out")).toBeTruthy();
+    expect(screen.getAllByText(/Attempt 1 of 3/).length).toBe(2);
   });
 
   it("renders a human output form from outputSchema", async () => {

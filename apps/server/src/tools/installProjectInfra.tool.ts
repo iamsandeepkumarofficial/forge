@@ -30,7 +30,7 @@ async function installApprovedDependency(options: {
       ? `Reused existing install at ${installed.installRoot}.`
       : `Downloaded ${options.label} ${installed.version} into ${installed.installRoot} (folder kept intact; current → this version).`;
     const next = hasSetupFacet(installed.dependencyId)
-      ? `Next: call setup_project_infra with engineId matching this dependency (mongo→mongo, postgres→postgres) and userApproved: true.`
+      ? `Next: call setup_project_infra with engineId matching this dependency (mongo→mongo, postgres→postgres). The approval gate pauses that call.`
       : `Next: re-check with get_workspace_health / \`${installed.dependencyId === "node" ? "node -v" : installed.dependencyId}\` — session PATH prefers ~/.forge/runtime/<dep>/current/bin. Do not call setup_project_infra for language runtimes.`;
     return {
       success: true,
@@ -80,19 +80,10 @@ export async function executeInstallProjectInfra(options: {
     typeof options.args.dependencyId === "string"
       ? options.args.dependencyId.trim().toLowerCase()
       : "";
-  const userApproved = options.args.userApproved === true;
   const version =
     typeof options.args.version === "string"
       ? options.args.version.trim()
       : undefined;
-
-  if (!userApproved) {
-    return {
-      success: false,
-      output:
-        "install_project_infra requires userApproved: true. Propose the dependency via ask_user first; only call again after they explicitly approve."
-    };
-  }
 
   if (!dependencyIdRaw) {
     return {

@@ -42,19 +42,10 @@ describe("executeInstallProjectInfra", () => {
       await import("./installProjectInfra.tool.js"));
   });
 
-  it("requires userApproved", async () => {
-    const r = await executeInstallProjectInfra({
-      sessionId: "s1",
-      args: { dependencyId: "mongo" }
-    });
-    assert.equal(r.success, false);
-    assert.match(r.output, /userApproved/);
-  });
-
   it("rejects unknown dependencyId", async () => {
     const r = await executeInstallProjectInfra({
       sessionId: "s1",
-      args: { dependencyId: "redis", userApproved: true }
+      args: { dependencyId: "redis" }
     });
     assert.equal(r.success, false);
     assert.match(r.output, /Unknown dependencyId/);
@@ -64,7 +55,7 @@ describe("executeInstallProjectInfra", () => {
     host = false;
     const r = await executeInstallProjectInfra({
       sessionId: "s1",
-      args: { dependencyId: "mongo", userApproved: true }
+      args: { dependencyId: "mongo" }
     });
     assert.equal(r.success, false);
     assert.match(r.output, /local \(host\) sessions only/);
@@ -75,7 +66,7 @@ describe("executeInstallProjectInfra", () => {
     host = true;
     const r = await executeInstallProjectInfra({
       sessionId: "s1",
-      args: { dependencyId: "mongo", userApproved: true }
+      args: { dependencyId: "mongo" }
     });
     assert.equal(r.success, true);
     assert.match(r.output, /setup_project_infra/);
@@ -85,7 +76,7 @@ describe("executeInstallProjectInfra", () => {
   it("rejects node-20 with alias hint", async () => {
     const r = await executeInstallProjectInfra({
       sessionId: "s1",
-      args: { dependencyId: "node-20", userApproved: true, version: "20" }
+      args: { dependencyId: "node-20", version: "20" }
     });
     assert.equal(r.success, false);
     assert.match(r.output, /dependencyId=`node`/);
@@ -107,7 +98,7 @@ describe("executeInstallProjectInfra", () => {
     });
     const r = await executeInstallProjectInfra({
       sessionId: "s1",
-      args: { dependencyId: "node", userApproved: true, version: "20" }
+      args: { dependencyId: "node", version: "20" }
     });
     assert.equal(r.success, true);
     assert.match(r.output, /get_workspace_health|node -v/);

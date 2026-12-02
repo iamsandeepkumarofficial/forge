@@ -7,7 +7,12 @@ import {
   listSandboxDir
 } from "../../lib/tool-runner.js";
 import { DiffText } from "../../components/tool-calls.js";
+import { MarkdownDocPane } from "./markdown-doc-pane.js";
 import type { ViewerState } from "./types.js";
+
+function isMarkdownPath(path: string): boolean {
+  return /\.(md|mdx|markdown)$/i.test(path);
+}
 
 export { ChangesTab } from "./changes-tab.js";
 
@@ -45,12 +50,54 @@ export function FilesTab({
   );
 }
 
+function MarkdownViewerPane(props: {
+  title: string;
+  content: string;
+  loading: boolean;
+  error?: string;
+}) {
+  const [draft, setDraft] = useState(props.content);
+  const [seenContent, setSeenContent] = useState(props.content);
+  if (props.content !== seenContent) {
+    setSeenContent(props.content);
+    setDraft(props.content);
+  }
+  if (props.loading) {
+    return <p className="p-4 text-xs text-muted-foreground">Loading…</p>;
+  }
+  if (props.error) {
+    return <p className="p-4 text-xs text-destructive">{props.error}</p>;
+  }
+  return (
+    <MarkdownDocPane
+      pathLabel={props.title}
+      markdown={draft}
+      onMarkdownChange={setDraft}
+    />
+  );
+}
+
 function ViewerPane({ viewer }: { viewer: ViewerState | null }) {
   if (!viewer) {
     return (
       <p className="p-4 text-sm text-muted-foreground">
         Select a file from Files or Changes to view it here.
       </p>
+    );
+  }
+  if (
+    viewer.kind === "file" &&
+    isMarkdownPath(viewer.title) &&
+    !viewer.loading &&
+    !viewer.error
+  ) {
+    return (
+      <MarkdownViewerPane
+        title={viewer.title}
+        content={viewer.content}
+        loading={viewer.loading}
+        error={viewer.error}
+      />
     );
   }
   return (

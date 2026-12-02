@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import type { AuthedRequest } from "../pocAuth.js";
 import type { ChatFeatureRepository } from "../../catalog/chatFeatureRepository.js";
 import type { SessionMessageRepository } from "../../catalog/sessionChatRepository.js";
+import { turnIdsFromMessageOnward } from "../../catalog/sessionMessagesRevert.js";
 
 const N_400 = 400;
 const N_404 = 404;
@@ -86,6 +87,10 @@ export async function handleDeleteMessagesFrom(options: {
     sessionId: string;
     turnId: string | null;
   }) => Promise<{ workspaceRestored: boolean }>;
+  dropPlansForTurns?: (input: {
+    sessionId: string;
+    turnIds: string[];
+  }) => Promise<void>;
 }): Promise<void> {
   const { req, res, features, messages } = options;
   const sessionId = String(req.params.sessionId ?? "");
@@ -120,6 +125,18 @@ export async function handleDeleteMessagesFrom(options: {
       res.status(N_404).json({ error: "message not found" });
       return;
     }
+    const turnIds = turnIdsFromMessageOnward(live, messageId) ?? [];
+    const dropPlansForTurns =
+      options.dropPlansForTurns ??
+      (async (input: { sessionId: string; turnIds: string[] }) => {
+        const { WorkflowPlanRepository } =
+          await import("../../catalog/workflowPlanRepository.js");
+        await new WorkflowPlanRepository().deleteBySessionTurnIds(
+          input.sessionId,
+          input.turnIds
+        );
+      });
+    await dropPlansForTurns({ sessionId, turnIds });
     res.json({ deleted, workspaceRestored });
   } catch (err) {
     res

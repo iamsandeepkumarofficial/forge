@@ -49,19 +49,10 @@ describe("executeSetupProjectInfra", () => {
       await import("./setupProjectInfra.tool.js"));
   });
 
-  it("requires userApproved", async () => {
-    const r = await executeSetupProjectInfra({
-      sessionId: "s-ws",
-      args: { engineId: "postgres" }
-    });
-    assert.equal(r.success, false);
-    assert.match(r.output, /userApproved/);
-  });
-
   it("rejects invalid engineId", async () => {
     const r = await executeSetupProjectInfra({
       sessionId: "s-ws",
-      args: { engineId: "redis", userApproved: true }
+      args: { engineId: "redis" }
     });
     assert.equal(r.success, false);
     assert.match(r.output, /postgres.*mongo/i);
@@ -70,7 +61,7 @@ describe("executeSetupProjectInfra", () => {
   it("rejects node as a service engine", async () => {
     const r = await executeSetupProjectInfra({
       sessionId: "s-ws",
-      args: { engineId: "node", userApproved: true }
+      args: { engineId: "node" }
     });
     assert.equal(r.success, false);
     assert.match(r.output, /install_project_infra/);
@@ -80,7 +71,7 @@ describe("executeSetupProjectInfra", () => {
   it("requires workspace session", async () => {
     const r = await executeSetupProjectInfra({
       sessionId: "s-other",
-      args: { engineId: "postgres", userApproved: true }
+      args: { engineId: "postgres" }
     });
     assert.equal(r.success, false);
     assert.match(r.output, /workspace sessions/);
@@ -90,7 +81,7 @@ describe("executeSetupProjectInfra", () => {
     attachShouldFail = false;
     const ok = await executeSetupProjectInfra({
       sessionId: "s-ws",
-      args: { engineId: "Postgres", userApproved: true }
+      args: { engineId: "Postgres" }
     });
     assert.equal(ok.success, true);
     assert.equal(ok.metadata?.engineId, "postgres");
@@ -99,7 +90,7 @@ describe("executeSetupProjectInfra", () => {
     attachShouldFail = true;
     const fail = await executeSetupProjectInfra({
       sessionId: "s-ws",
-      args: { engineId: "mongo", userApproved: true }
+      args: { engineId: "mongo" }
     });
     assert.equal(fail.success, false);
     assert.match(fail.output, /docker down/);

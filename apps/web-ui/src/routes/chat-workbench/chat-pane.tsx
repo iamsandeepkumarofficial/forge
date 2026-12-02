@@ -11,13 +11,14 @@ import { usePendingModeSwitch } from "./use-pending-mode-switch.js";
 import { usePendingAskUser } from "./use-pending-ask-user.js";
 import { useTrackBackgroundJobs } from "./use-track-background-jobs.js";
 import { estimateConversationTokens } from "./chat-pane-tokens.js";
-import { ChatPaneView } from "./chat-pane-view.js";
+import type { ChatAskUserSubmit } from "./chat-pane-view.js";
+import { ChatPaneSurface } from "./chat-pane-surface.js";
 import { createBranchedChat } from "./branch-chat.js";
 import type { WorkbenchTurnStatus } from "./types.js";
 import { deriveTurnStatus } from "./workbench-status.js";
 import type { PlanCardModel } from "./plan-card.js";
 
-type ChatPaneProps = {
+export type ChatPaneProps = {
   sessionId: string;
   projectId: string;
   chatId: string;
@@ -67,6 +68,7 @@ function submitAskUserFromPane(options: {
   activeTurnId: string | null;
   proposal: AskUserProposal;
   result: AskUserSubmitResult;
+  taskId?: string;
   dismissAskUser: (proposal: AskUserProposal) => void;
   sendText: (text: string) => void;
   setAskUserSubmitting: (v: boolean) => void;
@@ -77,6 +79,7 @@ function submitAskUserFromPane(options: {
     activeTurnId,
     proposal,
     result,
+    taskId,
     dismissAskUser,
     sendText,
     setAskUserSubmitting
@@ -91,7 +94,8 @@ function submitAskUserFromPane(options: {
         await answerChatTurn({
           sessionId,
           turnId: activeTurnId,
-          text
+          text,
+          ...(taskId ? { taskId } : {})
         }).catch(() => {
           void sendText(text);
         });
@@ -179,7 +183,7 @@ function useChatPaneSessionBundle(props: ChatPaneProps) {
   return { model, session };
 }
 
-function useChatPaneControllers(props: ChatPaneProps) {
+export function useChatPaneControllers(props: ChatPaneProps) {
   const { sessionId, projectId, workspaceId, onTurnStatus } = props;
   const navigate = useNavigate();
   const { model, session } = useChatPaneSessionBundle(props);
@@ -208,15 +212,14 @@ function useChatPaneControllers(props: ChatPaneProps) {
     askUserPending: showAskUser,
     onTurnStatus
   });
-  const handleSubmitAskUser = (result: AskUserSubmitResult) => {
-    const proposal = askUser.pending;
-    if (!proposal) return;
+  const handleSubmitAskUser = (input: ChatAskUserSubmit) => {
     submitAskUserFromPane({
       workspaceId,
       sessionId,
       activeTurnId: session.activeTurnId,
-      proposal,
-      result,
+      proposal: input.proposal,
+      result: input.result,
+      ...(input.taskId ? { taskId: input.taskId } : {}),
       dismissAskUser: askUser.dismissAskUser,
       sendText: session.sendText,
       setAskUserSubmitting
@@ -289,14 +292,34 @@ function useChatMessageActions(options: {
   return { handleBranchAssistant, handleRevertUserMessage };
 }
 
-function startPlanForTurn(
+export function planHasWaitingTasks(
+  plan: PlanCardModel | null | undefined
+): boolean {
+  if (!plan) return false;
+  if (plan.status === "waiting") return true;
+  return plan.tasks.some((task) => task.status === "waiting");
+}
+
+export function submitTerminalApproval(
   sessionId: string,
   turnId: string | null | undefined
 ) {
   if (!turnId) return undefined;
-  return async () => {
-    const { startChatPlan } = await import("../../lib/chat-agent.js");
-    await startChatPlan({ sessionId, turnId });
+  return async (input: {
+    taskId: string;
+    decision?: "approve" | "reject" | "skip";
+    text?: string;
+    payload?: unknown;
+  }) => {
+    const { answerChatTurn } = await import("../../lib/chat-agent.js");
+    await answerChatTurn({
+      sessionId,
+      turnId,
+      taskId: input.taskId,
+      ...(input.decision !== undefined ? { decision: input.decision } : {}),
+      ...(input.text !== undefined ? { text: input.text } : {}),
+      ...(input.payload !== undefined ? { payload: input.payload } : {})
+    });
   };
 }
 
@@ -307,72 +330,50 @@ function ChatPaneWired(options: {
   const { props, c } = options;
   const onPlanChange = props.onPlanChange;
   const onActiveTurnIdChange = props.onActiveTurnIdChange;
+  const [retainedAnswerTurnId, setRetainedAnswerTurnId] = useState<
+    string | null
+  >(null);
+  const activeTurnId = c.session.activeTurnId;
+  const plan = c.session.plan;
+  const planClosed =
+    plan?.status === "completed" ||
+    plan?.status === "failed" ||
+    plan?.status === "cancelled";
+  const nextRetained = planClosed
+    ? null
+    : (activeTurnId ?? retainedAnswerTurnId);
+  if (nextRetained !== retainedAnswerTurnId) {
+    setRetainedAnswerTurnId(nextRetained);
+  }
+  const answerTurnId =
+    activeTurnId ?? (planHasWaitingTasks(plan) ? nextRetained : null);
+  const canStartBuild =
+    plan != null &&
+    (plan.status === "planned" ||
+      plan.status === "failed" ||
+      (plan.status === "running" &&
+        !activeTurnId &&
+        c.session.status === "ready"));
+  const onBuildPlan = canStartBuild
+    ? () => c.session.handleBuildPlan(plan)
+    : undefined;
   useEffect(() => {
-    onPlanChange?.(c.session.plan ?? null);
-  }, [onPlanChange, c.session.plan]);
+    onPlanChange?.(plan ?? null);
+  }, [onPlanChange, plan]);
   useEffect(() => {
-    onActiveTurnIdChange?.(c.session.activeTurnId ?? null);
-  }, [onActiveTurnIdChange, c.session.activeTurnId]);
+    onActiveTurnIdChange?.(answerTurnId);
+  }, [onActiveTurnIdChange, answerTurnId]);
   return (
-    <ChatPaneView
-      sessionId={props.sessionId}
-      projectId={props.projectId}
-      chatId={props.chatId}
-      sessionKind={props.sessionKind}
-      branchName={props.branchName}
-      scrollerRef={c.session.scrollerRef}
-      stickToBottomRef={c.session.stickToBottomRef}
-      messages={c.session.messages}
-      isStreaming={c.session.isStreaming}
-      streamingText={c.session.streamingText}
-      streamingReasoning={c.session.streamingReasoning}
-      liveToolParts={c.session.liveToolParts}
-      committedSteps={c.session.committedSteps}
-      historyLoaded={c.session.historyLoaded}
-      status={c.session.status}
-      error={c.session.error}
-      clearError={c.session.clearError}
-      plan={c.session.plan}
-      onOpenPlan={props.onOpenPlan}
-      onBuildPlan={startPlanForTurn(props.sessionId, c.session.activeTurnId)}
-      input={c.session.input}
-      setInput={c.session.setInput}
-      onSend={() => void c.session.handleSend()}
-      onStop={() => void c.session.handleStop()}
-      canSend={c.session.canSend}
-      canQueue={c.session.canQueue}
-      agentMode={c.model.agentMode}
-      onAgentModeChange={c.model.setAgentMode}
-      pendingAskUser={c.askUser.pending}
-      onSubmitAskUser={c.handleSubmitAskUser}
-      askUserSubmitting={c.askUserSubmitting}
-      pendingModeSwitch={
-        c.showAskUser ? null : (c.modeSwitch.pending?.target ?? null)
-      }
-      modeSwitchRemainingSeconds={c.modeSwitch.remainingSeconds}
-      onConfirmModeSwitch={c.modeSwitch.onConfirmModeSwitch}
-      onDismissModeSwitch={c.modeSwitch.onDismissModeSwitch}
-      provider={c.model.provider}
-      model={c.model.activeModel}
-      autoModel={c.model.autoModel}
-      onAutoModelChange={c.model.setAutoModel}
-      modelsByProvider={c.model.modelsByProvider}
-      modelsLoading={c.model.modelsLoading}
-      onModelSelect={c.model.onModelSelect}
-      conversationTokens={c.conversationTokens}
-      maxContextTokens={c.model.contextWindow}
-      maxOutputTokens={c.model.maxOutputTokens}
-      attachments={c.session.attachments}
-      onAttachFiles={(files) =>
-        c.session.setAttachments((prev) => [...prev, ...files])
-      }
-      onRemoveAttachment={(index) =>
-        c.session.setAttachments((prev) => prev.filter((_, i) => i !== index))
-      }
-      onOpenFile={props.onOpenFile}
-      onOpenHelp={props.onOpenHelp}
-      onBranchAssistant={c.handleBranchAssistant}
-      onRevertUserMessage={c.handleRevertUserMessage}
+    <ChatPaneSurface
+      props={props}
+      c={c}
+      plan={plan}
+      answerTurnId={answerTurnId}
+      onBuildPlan={onBuildPlan}
+      onSubmitTerminalApproval={submitTerminalApproval(
+        props.sessionId,
+        answerTurnId
+      )}
     />
   );
 }

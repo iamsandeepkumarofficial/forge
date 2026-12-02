@@ -5,8 +5,8 @@ import { ExecutorRegistry } from "./registry.js";
 
 describe("createDefaultExecutorRegistry", () => {
   it("registers agent human and tool", () => {
-    const registry = createDefaultExecutorRegistry(
-      {
+    const registry = createDefaultExecutorRegistry({
+      ctx: {
         args: {
           sessionId: "s",
           turnId: "t",
@@ -18,8 +18,8 @@ describe("createDefaultExecutorRegistry", () => {
         maxConcurrency: 1,
         short: {}
       } as never,
-      async () => ({ success: true, output: "ok" })
-    );
+      executeTool: async () => ({ success: true, output: "ok" })
+    });
     assert.ok(registry instanceof ExecutorRegistry);
     assert.ok(registry.has("agent"));
     assert.ok(registry.has("human"));

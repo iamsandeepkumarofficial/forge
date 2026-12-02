@@ -20,7 +20,6 @@ export type ChatMessageListOptions = TranscriptBodyOptions & {
   chatId: string;
   plan?: PlanCardModel | null;
   onOpenPlan?: () => void;
-  onForceSendQueued?: () => void;
   onBuildPlan?: () => void | Promise<void>;
 };
 
@@ -58,7 +57,6 @@ export function ChatMessageList(options: ChatMessageListOptions) {
     onRevertUserMessage,
     plan,
     onOpenPlan,
-    onForceSendQueued,
     onBuildPlan
   } = options;
   return (
@@ -86,15 +84,17 @@ export function ChatMessageList(options: ChatMessageListOptions) {
           onOpenHelp={onOpenHelp}
           onBranchAssistant={onBranchAssistant}
           onRevertUserMessage={onRevertUserMessage}
+          anchorTurnId={plan?.turnId}
+          anchor={
+            plan ? (
+              <PlanChatSection
+                plan={plan}
+                onOpenInPanel={onOpenPlan}
+                onBuild={onBuildPlan}
+              />
+            ) : null
+          }
         />
-        {plan ? (
-          <PlanChatSection
-            plan={plan}
-            onOpenInPanel={onOpenPlan}
-            onForceSend={onForceSendQueued}
-            onBuild={onBuildPlan}
-          />
-        ) : null}
       </div>
     </div>
   );

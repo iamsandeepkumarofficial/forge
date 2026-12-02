@@ -220,7 +220,7 @@ describe("tools", () => {
     const result = await executeNamedTool({
       sessionId: "s",
       toolName: "setup_project_infra",
-      args: { engineId: "mongo", userApproved: true },
+      args: { engineId: "mongo" },
       agentMode: "agent"
     });
     assert.equal(result.success, false);

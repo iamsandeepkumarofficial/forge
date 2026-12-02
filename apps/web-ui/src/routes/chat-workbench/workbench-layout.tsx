@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApps } from "./use-apps.js";
 import { useCollapsibleSidebar } from "../../hooks/use-collapsible-sidebar.js";
 import type { LeftPaneMode, WorkbenchChrome } from "./types.js";
-import type { PlanCardModel } from "./plan-card.js";
+import { planMarkdownFileName, type PlanCardModel } from "./plan-card.js";
 import { PREVIEW_TAB_ID } from "./right-tabs.js";
 import { ResizableSplit } from "./workbench-split-view.js";
 import { MODE_ICON, RightStage, WorkbenchLeft } from "./workbench-panes.js";
@@ -40,7 +40,6 @@ export function Workbench(options: {
   const docs = useWorkbenchDocs();
   const chrome = useWorkbenchChrome({ onChromeChange: o.onChromeChange });
   const [plan, setPlan] = useState<PlanCardModel | null>(null);
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
 
   return (
     <ResizableSplit
@@ -65,16 +64,14 @@ export function Workbench(options: {
           onOpenFile={docs.openFile}
           onOpenDiff={docs.openDiff}
           onShowPreview={() => docs.setActiveRight(PREVIEW_TAB_ID)}
-          onOpenPlan={docs.openPlan}
+          onOpenPlan={() => docs.openPlan(planMarkdownFileName(plan))}
           onPlanChange={setPlan}
-          onActiveTurnIdChange={setActiveTurnId}
           onTurnStatus={chrome.setTurnStatus}
         />
       }
       right={
         <RightStage
           sessionId={o.sessionId}
-          activeTurnId={activeTurnId}
           docs={docs.docs}
           activeId={docs.activeRight}
           activeDoc={docs.activeDoc}

@@ -14,6 +14,16 @@ export const MAX_EXECUTION_TIME_MS =
 export const MAX_LLM_TOKENS = 500_000;
 export const MAX_COST_USD = 3;
 
+const HOURS_PER_DAY = 24;
+const MINUTES_PER_HOUR = 60;
+const ASK_USER_TIMEOUT_MINUTES = 30;
+
+export const HUMAN_APPROVAL_TIMEOUT_MS =
+  HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * MS_PER_SECOND;
+
+export const ASK_USER_TIMEOUT_MS =
+  ASK_USER_TIMEOUT_MINUTES * SECONDS_PER_MINUTE * MS_PER_SECOND;
+
 export type {
   TaskSchema,
   TaskSchemaNode,
@@ -67,12 +77,24 @@ export type TaskIsolation = (typeof TASK_ISOLATIONS)[number];
 export const BUDGET_STOP_REASONS = ["time", "tokens", "cost"] as const;
 export type BudgetStopReason = (typeof BUDGET_STOP_REASONS)[number];
 
+export const TASK_FAILURE_KINDS = [
+  "transient",
+  "rejected",
+  "validation",
+  "timed_out",
+  "exhausted",
+  "cancelled"
+] as const;
+export type TaskFailureKind = (typeof TASK_FAILURE_KINDS)[number];
+
 export type WorkflowTaskDraft = {
   id: string;
   description: string;
   executor: TaskExecutor;
   dependencies?: string[];
   idempotent?: boolean;
+
+  requiresApproval?: boolean;
 
   isolation?: TaskIsolation;
 
@@ -115,9 +137,11 @@ export type WorkflowTaskSnapshot = {
   dependencies: string[];
   status: TaskStatus;
   idempotent: boolean;
+  requiresApproval: boolean;
   attemptCount: number;
   waitReason: TaskWaitReason | null;
   error?: string | null;
+  failureKind?: TaskFailureKind | null;
   isolation?: TaskIsolation;
   rationale?: string;
   input?: unknown;
@@ -144,10 +168,14 @@ export type ExecutionResult =
       output: TaskOutput;
       metrics?: { rounds?: number; toolCallCount?: number };
     }
-  | { kind: "failed"; error: string };
+  | { kind: "failed"; error: string; failureKind?: TaskFailureKind };
 
 export type WorkflowPlanSnapshot = {
   id: string;
+
+  turnId?: string;
+
+  slug?: string;
   goal: string;
   sections?: PlanSection[];
   status: PlanStatus;

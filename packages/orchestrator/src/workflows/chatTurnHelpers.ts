@@ -17,6 +17,8 @@ export type InteractiveChatTurnArgs = {
 
 export type InteractiveAgentArgs = InteractiveChatTurnArgs & {
   maxConcurrency?: number;
+
+  executePlanId?: string;
 };
 
 export type InteractiveChatTurnResult = {

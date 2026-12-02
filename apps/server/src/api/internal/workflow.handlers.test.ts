@@ -21,7 +21,7 @@ function mockRes() {
 
 describe("workflow.handlers", () => {
   let handleCreateOrUpdatePlan: typeof import("./workflow.handlers.js").handleCreateOrUpdatePlan;
-  let handleCountRunningAgentTasks: typeof import("./workflow.handlers.js").handleCountRunningAgentTasks;
+  let handleCountRunningAgentTasks: typeof import("./workflowTaskHandlers.js").handleCountRunningAgentTasks;
   let created: Record<string, unknown> = { id: "p1", goal: "g" };
   let runningCount = 0;
 
@@ -65,6 +65,12 @@ describe("workflow.handlers", () => {
         }
       }
     });
+    mock.module("../../projects/planMarkdownFs.js", {
+      exports: {
+        readPlanMarkdownFromWorkspace: async () => null,
+        writePlanMarkdownToWorkspace: async () => ({ slug: "plan" })
+      }
+    });
     mock.module("../../projects/localWorktree.js", {
       exports: {
         worktreeWorkDir: () => "/tmp/session",
@@ -72,8 +78,9 @@ describe("workflow.handlers", () => {
         mergeTaskWorktree: async () => ({ ok: true })
       }
     });
-    ({ handleCreateOrUpdatePlan, handleCountRunningAgentTasks } =
-      await import("./workflow.handlers.js"));
+    ({ handleCreateOrUpdatePlan } = await import("./workflow.handlers.js"));
+    ({ handleCountRunningAgentTasks } =
+      await import("./workflowTaskHandlers.js"));
   });
 
   it("rejects a plan upsert without required fields", async () => {

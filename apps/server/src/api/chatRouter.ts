@@ -25,9 +25,12 @@ import {
   handleStartChat,
   handleStreamTurn,
   handleCancelTurn,
-  handleStartPlan,
   handleTurnAnswer
 } from "./chatRouter/handlers.js";
+import {
+  handleBuildCurrentPlan,
+  handleStartPlan
+} from "./chatRouter/planBuildHandlers.js";
 
 export function createChatRouter(): Router {
   const router = Router();
@@ -55,6 +58,9 @@ export function createChatRouter(): Router {
   });
   router.get("/sessions/:sessionId/plans/current", pocAuth, (req, res) => {
     return handleGetCurrentPlan({ req, res, features });
+  });
+  router.post("/sessions/:sessionId/plans/build", pocAuth, (req, res) => {
+    return handleBuildCurrentPlan({ req, res, features, turns });
   });
   router.post("/sessions/:sessionId/chat", pocAuth, (req, res) => {
     return handleStartChat({ req, res, features, turns });

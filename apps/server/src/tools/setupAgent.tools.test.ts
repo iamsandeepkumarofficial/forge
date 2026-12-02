@@ -5,21 +5,13 @@ import { phoenixEnabled } from "../services/eval/phoenix.js";
 import { formatSetupAgentSopBlock } from "../services/workspace/health/types.js";
 
 describe("setup agent tools and eval", () => {
-  it("setup_project_infra rejects without userApproved", async () => {
+  it("setup_project_infra does not gate on userApproved", async () => {
     const result = await executeSetupProjectInfra({
       sessionId: "sess-test",
-      args: { engineId: "postgres", userApproved: false }
+      args: { engineId: "nope", userApproved: false }
     });
     assert.equal(result.success, false);
-    assert.match(result.output, /userApproved/);
-  });
-
-  it("setup_project_infra rejects missing userApproved", async () => {
-    const result = await executeSetupProjectInfra({
-      sessionId: "sess-test",
-      args: { engineId: "postgres" }
-    });
-    assert.equal(result.success, false);
+    assert.doesNotMatch(result.output, /userApproved/);
   });
 
   it("phoenix is disabled without collector endpoint", () => {

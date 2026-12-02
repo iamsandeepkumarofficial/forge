@@ -82,6 +82,8 @@ export function coercePlannerTaskDraft(raw: unknown): unknown {
         : t.description,
     dependencies: Array.isArray(t.dependencies) ? t.dependencies : [],
     idempotent: typeof t.idempotent === "boolean" ? t.idempotent : false,
+    requiresApproval:
+      typeof t.requiresApproval === "boolean" ? t.requiresApproval : false,
     inputSchema: t.inputSchema ?? emptyTaskSchemaDefault,
     outputSchema: t.outputSchema ?? emptyTaskSchemaDefault
   };
@@ -103,6 +105,12 @@ const taskDraftSchema = z.preprocess(
       .boolean()
       .default(false)
       .describe("True when safe to retry (read-only, compile, test)"),
+    requiresApproval: z
+      .boolean()
+      .default(false)
+      .describe(
+        "True to pause before side effects (deploy, delete, migrate); keep executor agent/tool"
+      ),
     input: z
       .object({
         toolName: z.string().optional(),

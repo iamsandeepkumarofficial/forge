@@ -1,4 +1,4 @@
-import type { AgentMode } from "@forge/core";
+import { chatToolCatalogIds, type AgentMode } from "@forge/core";
 import { executeNamedTool } from "../tools.js";
 import {
   appendChunk,
@@ -21,6 +21,8 @@ export type ChatTurnInput = {
   model?: string;
   reasoningEffort?: "low" | "medium" | "high";
 };
+
+export { classifyTerminalCommand } from "./terminalClassify.js";
 
 export {
   appendChatMessage,
@@ -79,13 +81,13 @@ export async function rejectChatToolCall(input: {
   });
 }
 
-export async function executeChatTool(input: {
+export async function executeTool(input: {
   sessionId: string;
   turnId: string;
   toolCallId: string;
   toolName: string;
   args: Record<string, unknown>;
-  agentMode?: AgentMode | "plan" | "build" | null;
+  agentMode?: string | null;
   quiet?: boolean;
   streamTurnId?: string;
 }): Promise<{
@@ -93,6 +95,9 @@ export async function executeChatTool(input: {
   output: string;
   metadata?: Record<string, unknown>;
 }> {
+  if (!new Set(chatToolCatalogIds()).has(input.toolName)) {
+    return { success: false, output: `unknown tool: ${input.toolName}` };
+  }
   const skipChunks = shouldSkipChunks(input);
   if (!skipChunks) {
     await appendChunk({
@@ -112,7 +117,7 @@ export async function executeChatTool(input: {
       turnId: input.turnId,
       agentMode: input.agentMode
     }),
-    detail: `executeChatTool:${input.toolName}`
+    detail: `executeTool:${input.toolName}`
   });
   if (!skipChunks) {
     await appendChunk({

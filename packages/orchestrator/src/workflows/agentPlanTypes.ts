@@ -25,14 +25,18 @@ export type PlanReactActs = {
     typeof activities,
     "loadChatMessages" | "appendChatMessage" | "rejectChatToolCall"
   >;
-  llm: Pick<typeof activities, "runLlmStep">;
-  tools: Pick<typeof activities, "executeChatTool">;
+  llm: Pick<typeof activities, "runLlmStep"> & {
+    classifyTerminalCommand?: typeof activities.classifyTerminalCommand;
+  };
+  tools: Pick<typeof activities, "executeTool">;
 };
 
 export type PlanRunContext = {
   args: InteractiveAgentArgs;
   workflowId: string;
   planId: string;
+
+  planSlug?: string;
   goal: string;
   sections?: PlanSection[];
   version: number;
@@ -61,9 +65,13 @@ export type PlanRunContext = {
   maxConcurrency: number;
   planner: Pick<typeof activities, "repairPlan">;
   registry: ExecutorRegistry;
-  tools: Pick<typeof activities, "executeDirectTool">;
+  tools: Pick<typeof activities, "executeTool">;
 
   react?: PlanReactActs;
 
   forceChildIsolation?: boolean;
+
+  allowedTerminalCommands: string[];
+
+  rejectedTerminalCommands: string[];
 };

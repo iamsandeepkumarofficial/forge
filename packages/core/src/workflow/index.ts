@@ -9,11 +9,14 @@ export {
   MAX_EXECUTION_TIME_MS,
   MAX_LLM_TOKENS,
   MAX_COST_USD,
+  HUMAN_APPROVAL_TIMEOUT_MS,
+  ASK_USER_TIMEOUT_MS,
   PLAN_STATUSES,
   TASK_STATUSES,
   TASK_EXECUTORS,
   TASK_ISOLATIONS,
   BUDGET_STOP_REASONS,
+  TASK_FAILURE_KINDS,
   TASK_SCHEMA_FORMAT_VERSION,
   MAX_TASK_SCHEMA_BYTES,
   MAX_TASK_SCHEMA_DEPTH,
@@ -27,6 +30,7 @@ export {
   type TaskExecutor,
   type TaskIsolation,
   type BudgetStopReason,
+  type TaskFailureKind,
   type PlanSection,
   type WorkflowTaskDraft,
   type WorkflowPlanDraft,
@@ -65,7 +69,12 @@ export {
   getAtPath,
   setAtPath
 } from "./schemas/index.js";
-export { shouldRetryTask, type RetryDecision } from "./retryPolicy.js";
+export {
+  shouldRetryTask,
+  isTerminalFailureKind,
+  isReplanEligibleFailure,
+  type RetryDecision
+} from "./retryPolicy.js";
 export { checkBudget, accrueWorkingMs, type BudgetState } from "./budget.js";
 export { estimateCostUsd, PRICE_PER_MTOK_USD } from "./priceTable.js";
 export { PLAN_SSE_EVENTS, type PlanSseEventType } from "./sseEvents.js";

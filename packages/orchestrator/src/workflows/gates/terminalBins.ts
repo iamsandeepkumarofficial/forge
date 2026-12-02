@@ -1,0 +1,163 @@
+export const READONLY_BINS = new Set([
+  "ls",
+  "cat",
+  "echo",
+  "pwd",
+  "head",
+  "tail",
+  "grep",
+  "egrep",
+  "fgrep",
+  "find",
+  "wc",
+  "which",
+  "diff",
+  "stat",
+  "du",
+  "cd",
+  "file",
+  "basename",
+  "dirname",
+  "realpath",
+  "uname",
+  "date",
+  "printenv",
+  "whoami",
+  "id",
+  "true",
+  "false",
+  "printf",
+  "test",
+  "["
+]);
+
+export const INTERPRETER_BINS = new Set([
+  "bash",
+  "sh",
+  "zsh",
+  "dash",
+  "ksh",
+  "fish",
+  "csh",
+  "tcsh",
+  "python",
+  "python2",
+  "python3",
+  "node",
+  "nodejs",
+  "deno",
+  "bun",
+  "ruby",
+  "perl",
+  "php",
+  "lua",
+  "osascript",
+  "powershell",
+  "pwsh",
+  "cmd"
+]);
+
+export const DESTRUCTIVE_BINS = new Set([
+  "rm",
+  "rmdir",
+  "dd",
+  "mkfs",
+  "shutdown",
+  "reboot",
+  "halt",
+  "poweroff",
+  "chmod",
+  "chown",
+  "chgrp",
+  "mv",
+  "unlink",
+  "shred",
+  "truncate",
+  "wipefs",
+  "useradd",
+  "userdel",
+  "passwd",
+  "kill",
+  "killall",
+  "pkill"
+]);
+
+export const NETWORK_BINS = new Set([
+  "curl",
+  "wget",
+  "ssh",
+  "scp",
+  "sftp",
+  "nc",
+  "ncat",
+  "ping",
+  "dig",
+  "nslookup",
+  "host",
+  "telnet",
+  "ftp",
+  "rsync",
+  "npx",
+  "bunx",
+  "docker",
+  "podman",
+  "vercel",
+  "fly",
+  "flyctl",
+  "wrangler",
+  "heroku",
+  "gh",
+  "aws",
+  "gcloud",
+  "az",
+  "kubectl",
+  "helm",
+  "terraform",
+  "sudo",
+  "su",
+  "doas"
+]);
+
+export const INSTALL_BINS = new Set([
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "pip",
+  "pip3",
+  "cargo",
+  "go"
+]);
+
+export const INSTALL_SUBS = new Set([
+  "install",
+  "add",
+  "update",
+  "ci",
+  "publish",
+  "i",
+  "dlx"
+]);
+
+export const GIT_NETWORK = new Set([
+  "push",
+  "pull",
+  "fetch",
+  "clone",
+  "ls-remote",
+  "submodule"
+]);
+
+export const GIT_READONLY = new Set([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "rev-parse",
+  "describe",
+  "blame",
+  "ls-files",
+  "ls-tree",
+  "symbolic-ref",
+  "shortlog"
+]);

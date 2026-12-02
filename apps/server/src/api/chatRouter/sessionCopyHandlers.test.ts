@@ -39,7 +39,8 @@ describe("sessionCopyHandlers", () => {
         listBySessionId: async () => [{ id: "m1", turnId: "t1" }],
         deleteFromMessage: async () => 3
       } as never,
-      restoreFromTurn: async () => ({ workspaceRestored: true })
+      restoreFromTurn: async () => ({ workspaceRestored: true }),
+      dropPlansForTurns: async () => undefined
     });
     assert.deepEqual(state.body, { deleted: 3, workspaceRestored: true });
   });
@@ -70,7 +71,8 @@ describe("sessionCopyHandlers", () => {
       restoreFromTurn: async (opts) => {
         order.push(`restore:${opts.turnId}`);
         return { workspaceRestored: true };
-      }
+      },
+      dropPlansForTurns: async () => undefined
     });
     assert.deepEqual(order, ["restore:t2", "hide"]);
     assert.deepEqual(state.body, { deleted: 2, workspaceRestored: true });
@@ -97,10 +99,61 @@ describe("sessionCopyHandlers", () => {
       } as never,
       restoreFromTurn: async () => {
         throw new Error("restore failed");
-      }
+      },
+      dropPlansForTurns: async () => undefined
     });
     assert.equal(hidden, false);
     assert.equal(state.statusCode, 500);
+  });
+
+  it("drops plans only for turns the revert hides", async () => {
+    const { res } = mockRes();
+    const dropped: string[][] = [];
+    const live = [
+      { id: "u1", turnId: "t-plan" },
+      { id: "a1", turnId: "t-plan" },
+      { id: "u2", turnId: "t-build" }
+    ];
+    await handleDeleteMessagesFrom({
+      req: {
+        params: { sessionId: "s1", messageId: "u2" },
+        forgeUser: { id: "u1" }
+      } as never,
+      res,
+      features: {
+        getBySessionId: async () => ({ id: "c1", userId: "u1" })
+      } as never,
+      messages: {
+        listBySessionId: async () => live,
+        deleteFromMessage: async () => 1
+      } as never,
+      restoreFromTurn: async () => ({ workspaceRestored: true }),
+      dropPlansForTurns: async (input) => {
+        dropped.push(input.turnIds);
+      }
+    });
+    assert.deepEqual(dropped, [["t-build"]]);
+
+    dropped.length = 0;
+    await handleDeleteMessagesFrom({
+      req: {
+        params: { sessionId: "s1", messageId: "u1" },
+        forgeUser: { id: "u1" }
+      } as never,
+      res,
+      features: {
+        getBySessionId: async () => ({ id: "c1", userId: "u1" })
+      } as never,
+      messages: {
+        listBySessionId: async () => live,
+        deleteFromMessage: async () => 3
+      } as never,
+      restoreFromTurn: async () => ({ workspaceRestored: true }),
+      dropPlansForTurns: async (input) => {
+        dropped.push(input.turnIds);
+      }
+    });
+    assert.deepEqual(dropped, [["t-plan", "t-build"]]);
   });
 
   it("rejects a branch when the target already has messages", async () => {

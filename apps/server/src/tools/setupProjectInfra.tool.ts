@@ -78,16 +78,6 @@ export async function executeSetupProjectInfra(options: {
     typeof options.args.engineId === "string"
       ? options.args.engineId.trim().toLowerCase()
       : "";
-  const userApproved = options.args.userApproved === true;
-
-  if (!userApproved) {
-    return {
-      success: false,
-      output:
-        "setup_project_infra requires userApproved: true. Propose the engine to the user first; only call again after they explicitly approve."
-    };
-  }
-
   if (engineIdRaw !== "postgres" && engineIdRaw !== "mongo") {
     const setupIds = listDbSetupEngineIds();
     const installIds = listProjectInfraDependencyIds();

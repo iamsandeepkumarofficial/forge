@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import type { AuthedRequest } from "../pocAuth.js";
 import type { ChatFeatureRepository } from "../../catalog/chatFeatureRepository.js";
 import { WorkflowPlanRepository } from "../../catalog/workflowPlanRepository.js";
+import { readPlanMarkdownFromWorkspace } from "../../projects/planMarkdownFs.js";
 
 const N_404 = 404;
 const N_500 = 500;
@@ -10,7 +11,10 @@ export async function planJsonWithLiveTasks(
   plans: WorkflowPlanRepository,
   row: {
     id: string;
+    sessionId: string;
+    turnId?: string;
     goal: string;
+    slug?: string | null;
     status: string;
     version: number;
     replanCount?: number;
@@ -23,38 +27,61 @@ export async function planJsonWithLiveTasks(
   }
 ): Promise<Record<string, unknown>> {
   const tasks = await plans.listTasks(row.id, row.version);
-  const liveTasks = tasks.map((t) => ({
-    id: t.id,
-    description: t.description,
-    executor: t.executor,
-    dependencies: t.dependencies,
-    status: t.status,
-    idempotent: t.idempotent,
-    attemptCount: t.attemptCount,
-    waitReason: t.waitReason,
-    error: t.error,
-    ...(t.streamTurnId ? { streamTurnId: t.streamTurnId } : {}),
-    ...(t.outputSchema ? { outputSchema: t.outputSchema } : {})
-  }));
-  const base =
-    row.snapshot && typeof row.snapshot === "object"
-      ? { ...row.snapshot }
-      : {
-          id: row.id,
-          goal: row.goal,
-          status: row.status,
-          version: row.version,
-          replanCount: row.replanCount,
-          workingMs: row.workingMs,
-          llmTokens: row.llmTokens,
-          costUsd: Number(row.costUsd ?? 0),
-          queuedFollowUp: row.queuedFollowUp,
-          budgetStopReason: row.budgetStopReason
-        };
+  const fromFile = await readPlanMarkdownFromWorkspace({
+    sessionId: row.sessionId,
+    slug: row.slug
+  }).catch(() => null);
+  const parsed = fromFile?.parsed;
+  const mdById = new Map((parsed?.tasks ?? []).map((t) => [t.id, t]));
+  const liveTasks: Array<Record<string, unknown>> = tasks.map((t) => {
+    const fromMd = mdById.get(t.id);
+    return {
+      id: t.id,
+      description: fromMd?.description ?? t.description,
+      executor: fromMd?.executor ?? t.executor,
+      dependencies: fromMd?.dependencies ?? t.dependencies,
+      status: t.status,
+      idempotent: t.idempotent,
+      requiresApproval: fromMd?.requiresApproval ?? t.requiresApproval,
+      attemptCount: t.attemptCount,
+      waitReason: t.waitReason,
+      error: t.error,
+      ...(t.failureKind ? { failureKind: t.failureKind } : {}),
+      ...(t.streamTurnId ? { streamTurnId: t.streamTurnId } : {}),
+      ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+      ...(fromMd?.rationale ? { rationale: fromMd.rationale } : {})
+    };
+  });
+  for (const mdTask of parsed?.tasks ?? []) {
+    if (liveTasks.some((t) => t.id === mdTask.id)) continue;
+    liveTasks.push({
+      id: mdTask.id,
+      description: mdTask.description,
+      executor: mdTask.executor,
+      dependencies: mdTask.dependencies,
+      status: "pending",
+      idempotent: false,
+      requiresApproval: mdTask.requiresApproval,
+      attemptCount: 0,
+      waitReason: null,
+      ...(mdTask.rationale ? { rationale: mdTask.rationale } : {})
+    });
+  }
   return {
-    ...base,
+    id: row.id,
+    ...(typeof row.turnId === "string" ? { turnId: row.turnId } : {}),
+    goal: parsed?.goal || row.goal,
+    slug: row.slug ?? "plan.md",
     status: row.status,
     version: row.version,
+    replanCount: row.replanCount,
+    workingMs: row.workingMs,
+    llmTokens: row.llmTokens,
+    costUsd: Number(row.costUsd ?? 0),
+    queuedFollowUp: row.queuedFollowUp,
+    budgetStopReason: row.budgetStopReason,
+    ...(parsed?.sections?.length ? { sections: parsed.sections } : {}),
+    ...(fromFile ? { markdown: fromFile.markdown } : {}),
     tasks: liveTasks
   };
 }
@@ -79,10 +106,10 @@ export async function handleGetCurrentPlan(options: {
       res.json({ plan: null, tasks: [] });
       return;
     }
-    const tasks = await plans.listTasks(plan.id, plan.version);
+    const json = await planJsonWithLiveTasks(plans, plan);
     res.json({
-      plan: await planJsonWithLiveTasks(plans, plan),
-      tasks
+      plan: json,
+      tasks: Array.isArray(json.tasks) ? json.tasks : []
     });
   } catch (err) {
     res

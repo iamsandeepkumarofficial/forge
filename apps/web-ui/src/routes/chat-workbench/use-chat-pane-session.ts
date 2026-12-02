@@ -1,6 +1,11 @@
 import type { ChatMode, LlmProvider } from "../../lib/chat-agent.js";
 import type { ComposerAgentMode } from "../../components/chat-composer-shared.js";
-import { sendChatPaneText } from "./chat-pane-send-text.js";
+import {
+  planAfterMessageTruncate,
+  sendChatPaneText
+} from "./chat-pane-send-text.js";
+import { startAndStreamBuildPlan } from "./chat-pane-build-plan.js";
+import type { PlanCardModel } from "./plan-card.js";
 import { stopChatTurn } from "./chat-pane-stop.js";
 import { useChatHistory } from "./use-chat-history.js";
 import { useInitialPromptSend } from "./use-initial-prompt-send.js";
@@ -66,11 +71,64 @@ function useSessionTransport(o: SessionOptions) {
   return { s, history, scroll, resumeChecked, planStream };
 }
 
-export function useChatPaneSession(options: SessionOptions) {
-  const o = options;
-  const { s, history, scroll, resumeChecked, planStream } =
-    useSessionTransport(o);
-  const sendText = (
+type PaneState = ReturnType<typeof useChatPaneSessionState>;
+
+function stopPaneTurn(input: {
+  sessionId: string;
+  s: PaneState;
+  setMessages: Parameters<typeof stopChatTurn>[0]["setMessages"];
+}): Promise<void> {
+  return stopChatTurn({
+    sessionId: input.sessionId,
+    activeTurnId: input.s.activeTurnId,
+    streamAbortRef: input.s.streamAbortRef,
+    setActiveTurnId: input.s.setActiveTurnId,
+    setStatus: input.s.setStatus,
+    setMessages: input.setMessages,
+    setStreamingText: input.s.setStreamingText,
+    setStreamingReasoning: input.s.setStreamingReasoning,
+    setLiveToolParts: input.s.setLiveToolParts,
+    clearLiveTurn: input.s.clearLiveTurn
+  }) as Promise<void>;
+}
+
+function buildPanePlan(input: {
+  sessionId: string;
+  plan?: PlanCardModel | null;
+  s: PaneState;
+  setMessages: Parameters<typeof stopChatTurn>[0]["setMessages"];
+  onAppliedMode?: SessionOptions["onAppliedMode"];
+  onPlanEvent: ReturnType<typeof usePlanStream>["onPlanEvent"];
+}) {
+  return startAndStreamBuildPlan({
+    sessionId: input.sessionId,
+    plan: input.plan ?? null,
+    controllers: {
+      streamAbortRef: input.s.streamAbortRef,
+      setStatus: input.s.setStatus,
+      setActiveTurnId: input.s.setActiveTurnId,
+      setStreamingText: input.s.setStreamingText,
+      setStreamingReasoning: input.s.setStreamingReasoning,
+      setLiveToolParts: input.s.setLiveToolParts,
+      flushLiveStep: input.s.flushLiveStep,
+      clearLiveTurn: input.s.clearLiveTurn,
+      setError: input.s.setError,
+      setMessages: input.setMessages,
+      onAppliedMode: input.onAppliedMode,
+      onPlanEvent: input.onPlanEvent
+    }
+  });
+}
+
+function bindPaneSendText(input: {
+  o: SessionOptions;
+  s: ReturnType<typeof useChatPaneSessionState>;
+  setMessages: ReturnType<typeof useChatHistory>["setMessages"];
+  stickToBottomRef: ReturnType<typeof useScrollStick>["stickToBottomRef"];
+  planStream: ReturnType<typeof usePlanStream>;
+}) {
+  const { o, s, planStream } = input;
+  return (
     raw: string,
     sendOpts?: { mode?: ChatMode; truncateFromMessageId?: string }
   ) =>
@@ -92,14 +150,33 @@ export function useChatPaneSession(options: SessionOptions) {
       flushLiveStep: s.flushLiveStep,
       clearLiveTurn: s.clearLiveTurn,
       setStatus: s.setStatus,
-      setMessages: history.setMessages,
+      setMessages: input.setMessages,
       setActiveTurnId: s.setActiveTurnId,
-      stickToBottomRef: scroll.stickToBottomRef,
+      stickToBottomRef: input.stickToBottomRef,
       streamAbortRef: s.streamAbortRef,
       onAppliedMode: o.onAppliedMode,
       onPlanEvent: planStream.onPlanEvent,
-      truncateFromMessageId: sendOpts?.truncateFromMessageId
+      truncateFromMessageId: sendOpts?.truncateFromMessageId,
+      onMessagesTruncated: (remaining, removed) => {
+        planStream.setPlan((prev) =>
+          planAfterMessageTruncate({ plan: prev, remaining, removed })
+        );
+        void planStream.refreshPlan();
+      }
     });
+}
+
+export function useChatPaneSession(options: SessionOptions) {
+  const o = options;
+  const { s, history, scroll, resumeChecked, planStream } =
+    useSessionTransport(o);
+  const sendText = bindPaneSendText({
+    o,
+    s,
+    setMessages: history.setMessages,
+    stickToBottomRef: scroll.stickToBottomRef,
+    planStream
+  });
   useInitialPromptSend({
     initialPrompt: o.initialPrompt,
     historyLoaded: history.historyLoaded && resumeChecked,
@@ -125,17 +202,19 @@ export function useChatPaneSession(options: SessionOptions) {
       await sendText(s.input);
     },
     handleStop: () =>
-      stopChatTurn({
+      stopPaneTurn({
         sessionId: o.sessionId,
-        activeTurnId: s.activeTurnId,
-        streamAbortRef: s.streamAbortRef,
-        setActiveTurnId: s.setActiveTurnId,
-        setStatus: s.setStatus,
+        s,
+        setMessages: history.setMessages
+      }),
+    handleBuildPlan: (plan?: PlanCardModel | null) =>
+      buildPanePlan({
+        sessionId: o.sessionId,
+        plan,
+        s,
         setMessages: history.setMessages,
-        setStreamingText: s.setStreamingText,
-        setStreamingReasoning: s.setStreamingReasoning,
-        setLiveToolParts: s.setLiveToolParts,
-        clearLiveTurn: s.clearLiveTurn
-      }) as Promise<void>
+        onAppliedMode: o.onAppliedMode,
+        onPlanEvent: planStream.onPlanEvent
+      })
   };
 }

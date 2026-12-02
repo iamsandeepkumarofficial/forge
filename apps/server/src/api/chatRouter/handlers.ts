@@ -8,6 +8,7 @@ import type {
   SessionMessageRepository
 } from "../../catalog/sessionChatRepository.js";
 import {
+  cancelInteractiveChatTurn,
   isInteractiveChatTurnRunning,
   newTurnId,
   startInteractiveAgentWorkflow,
@@ -51,6 +52,7 @@ export async function handleListChatMessages(options: {
         id: m.id,
         role: m.role,
         parts: m.parts,
+        turnId: m.turnId,
         createdAt: m.createdAt
       }))
     });
@@ -157,7 +159,7 @@ async function launchTurn(options: {
   return { turnId, workflowId };
 }
 
-async function reconcileRunningTurn(
+export async function reconcileRunningTurn(
   turns: ChatTurnRepository,
   sessionId: string
 ): Promise<{ id: string; workflowId: string } | null> {
@@ -331,42 +333,5 @@ export async function handleStartChat(options: {
         ? `Temporal unreachable at ${process.env.TEMPORAL_ADDRESS || "localhost:7233"}. Start with: pnpm temporal:dev`
         : message
     });
-  }
-}
-
-export async function handleStartPlan(options: {
-  req: Request;
-  res: Response;
-  features: ChatFeatureRepository;
-  turns: ChatTurnRepository;
-}): Promise<void> {
-  const { req, res, features, turns } = options;
-  const sessionId = String(req.params.sessionId ?? "");
-  const turnId = String(req.params.turnId ?? "");
-  const userId = (req as AuthedRequest).forgeUser.id;
-  try {
-    const card = await features.getBySessionId(sessionId);
-    if (card && card.userId !== userId) {
-      res.status(N_404).json({ error: "session not found" });
-      return;
-    }
-    const turn = await turns.getById(turnId);
-    if (!turn || turn.sessionId !== sessionId) {
-      res.status(N_404).json({ error: "turn not found" });
-      return;
-    }
-    const { Client, Connection } = await import("@temporalio/client");
-    const address = process.env.TEMPORAL_ADDRESS || "localhost:7233";
-    const connection = await Connection.connect({ address });
-    const client = new Client({
-      connection,
-      namespace: process.env.TEMPORAL_NAMESPACE || "default"
-    });
-    await client.workflow.getHandle(turn.workflowId).signal("startPlan");
-    res.json({ ok: true });
-  } catch (err) {
-    res
-      .status(N_500)
-      .json({ error: err instanceof Error ? err.message : String(err) });
   }
 }

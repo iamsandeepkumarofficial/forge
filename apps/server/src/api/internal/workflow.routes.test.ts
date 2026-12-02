@@ -18,9 +18,18 @@ describe("mountWorkflowRoutes", () => {
     mountWorkflowRoutes(router);
     const paths = routePaths(router);
     assert.ok(paths.includes("POST /workflow/plans"));
+    assert.ok(paths.includes("POST /workflow/plans/markdown-file"));
     assert.ok(paths.includes("GET /workflow/plans/:planId"));
     assert.ok(paths.includes("PUT /workflow/plans/:planId/tasks"));
     assert.ok(paths.includes("PATCH /workflow/plans/:planId/tasks/:taskId"));
+    assert.ok(
+      paths.includes("PUT /workflow/plans/:planId/tasks/:taskId/attempts")
+    );
+    assert.ok(
+      paths.includes(
+        "PATCH /workflow/plans/:planId/tasks/:taskId/attempts/:attempt"
+      )
+    );
     assert.ok(paths.includes("GET /workflow/running-agent-tasks"));
     assert.ok(paths.includes("POST /workflow/task-worktree"));
     assert.ok(paths.includes("POST /workflow/merge-task-worktree"));

@@ -169,6 +169,20 @@
       "when": 1785905000000,
       "tag": "0023_task_stream_turn",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1785910000000,
+      "tag": "0024_task_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1785915000000,
+      "tag": "0025_plan_slug",
+      "breakpoints": true
     }
   ]
 }

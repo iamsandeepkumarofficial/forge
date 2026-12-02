@@ -11,6 +11,9 @@ import {
   type ChatAgentMode,
   type InteractiveChatTurnArgs
 } from "./chatTurnHelpers.js";
+import type { TaskWaitReason } from "@forge/core";
+import { FeedbackGate } from "./gates/feedbackGate.js";
+import { bindTerminalClassifier } from "./gates/terminalApproval.js";
 import { tryParseJsonObject } from "./jsonText.js";
 import { assistantPartsForStep, runToolRoundLoop } from "./reactLoop.js";
 import { buildTaskBrief } from "./taskBrief.js";
@@ -36,6 +39,10 @@ export type ExecuteAgentTaskArgs = {
   quiet?: boolean;
 
   streamTurnId?: string;
+  approvedToolNames?: string[];
+  allowedTerminalCommands?: string[];
+  rejectedTerminalCommands?: string[];
+  terminalAllowOnce?: string[];
 };
 
 export type ExecuteAgentTaskResult = {
@@ -128,11 +135,9 @@ async function markTaskWaiting(opts: {
   finalText: string;
   rounds: number;
   toolCallCount: number;
+  waitReason: TaskWaitReason;
 }): Promise<ExecuteAgentTaskResult> {
-  const waitReason = {
-    kind: "ask_user" as const,
-    payload: { taskId: opts.args.taskId }
-  };
+  const waitReason = opts.waitReason;
   if (!opts.args.quiet) {
     await short.persistTask({
       planId: opts.args.planId,
@@ -295,6 +300,67 @@ function taskContractSeed(args: ExecuteAgentTaskArgs): Array<{
   ];
 }
 
+async function resultFromAgentLoop(input: {
+  args: ExecuteAgentTaskArgs;
+  loop: Awaited<ReturnType<typeof runToolRoundLoop>>;
+}): Promise<ExecuteAgentTaskResult> {
+  const { args, loop } = input;
+  const finalText = assistantTextForFinalize({
+    text: loop.finalText,
+    reasoningText: loop.finalReasoningText,
+    toolCallCount: loop.toolCallCount
+  });
+  if (loop.pauseForApproval && loop.approvalWait) {
+    return markTaskWaiting({
+      args,
+      finalText,
+      rounds: loop.rounds,
+      toolCallCount: loop.toolCallCount,
+      waitReason: loop.approvalWait
+    });
+  }
+  if (loop.pauseForUserInput) {
+    const inline = new FeedbackGate().pauseInline({
+      ...(loop.userInput ?? {}),
+      taskId: args.taskId,
+      rounds: loop.rounds,
+      toolCallCount: loop.toolCallCount,
+      finalText
+    });
+    return markTaskWaiting({
+      args,
+      finalText,
+      rounds: loop.rounds,
+      toolCallCount: loop.toolCallCount,
+      waitReason:
+        inline.kind === "waiting"
+          ? inline.waitReason
+          : { kind: "ask_user", payload: { taskId: args.taskId } }
+    });
+  }
+  if (args.outputSchema && loop.structuredOutput === undefined) {
+    const parsed = tryParseJsonObject(finalText);
+    return markTaskFailed(
+      args,
+      new Error(
+        parsed === undefined
+          ? "agent finished without schema-valid structured output"
+          : "agent finished with invalid structured output"
+      )
+    );
+  }
+  return markTaskCompleted({
+    args,
+    finalText,
+    reasoningText: loop.finalReasoningText,
+    rounds: loop.rounds,
+    toolCallCount: loop.toolCallCount,
+    ...(loop.structuredOutput !== undefined
+      ? { structuredOutput: loop.structuredOutput }
+      : {})
+  });
+}
+
 export async function executeAgentTaskWorkflow(
   args: ExecuteAgentTaskArgs
 ): Promise<ExecuteAgentTaskResult> {
@@ -320,48 +386,27 @@ export async function executeAgentTaskWorkflow(
         llm: llmActivities(args.provider),
         tools
       },
+      classifyTerminal: bindTerminalClassifier({
+        classify: llmActivities(args.provider).classifyTerminalCommand,
+        provider: args.provider,
+        model: args.model,
+        goal: args.description
+      }),
       args: turnArgs,
       currentMode: {
         value: args.mode === "plan" ? "agent" : args.mode
       },
       toolNameSet,
       outputSchema: args.outputSchema,
+      approvedToolNames: args.approvedToolNames,
+      terminalGrants: {
+        allowAlways: args.allowedTerminalCommands,
+        allowOnce: args.terminalAllowOnce ?? [],
+        rejected: args.rejectedTerminalCommands
+      },
       ...(seedMessages ? { seedMessages } : {})
     });
-    const finalText = assistantTextForFinalize({
-      text: loop.finalText,
-      reasoningText: loop.finalReasoningText,
-      toolCallCount: loop.toolCallCount
-    });
-    if (loop.pauseForUserInput) {
-      return markTaskWaiting({
-        args,
-        finalText,
-        rounds: loop.rounds,
-        toolCallCount: loop.toolCallCount
-      });
-    }
-    if (args.outputSchema && loop.structuredOutput === undefined) {
-      const parsed = tryParseJsonObject(finalText);
-      return markTaskFailed(
-        args,
-        new Error(
-          parsed === undefined
-            ? "agent finished without schema-valid structured output"
-            : "agent finished with invalid structured output"
-        )
-      );
-    }
-    return markTaskCompleted({
-      args,
-      finalText,
-      reasoningText: loop.finalReasoningText,
-      rounds: loop.rounds,
-      toolCallCount: loop.toolCallCount,
-      ...(loop.structuredOutput !== undefined
-        ? { structuredOutput: loop.structuredOutput }
-        : {})
-    });
+    return resultFromAgentLoop({ args, loop });
   } catch (err) {
     if (isCancellation(err)) {
       return markTaskCancelled(args);

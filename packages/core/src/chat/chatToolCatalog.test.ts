@@ -87,8 +87,13 @@ describe("chatToolCatalog", () => {
     const setup = getChatToolCatalogItem("setup_project_infra");
     const install = getChatToolCatalogItem("install_project_infra");
     const ask = getChatToolCatalogItem("ask_user");
+    assert.equal(setup?.needsApproval, true);
+    assert.equal(install?.needsApproval, true);
+    assert.equal(getChatToolCatalogItem("delete_files")?.needsApproval, true);
+    assert.equal(getChatToolCatalogItem("read_file")?.needsApproval, undefined);
     assert.match(setup?.description ?? "", /install_project_infra/);
     assert.match(install?.description ?? "", /~\/\.forge\/runtime/);
     assert.match(ask?.description ?? "", /install_project_infra/);
+    assert.doesNotMatch(setup?.description ?? "", /userApproved/);
   });
 });

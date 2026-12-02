@@ -4,6 +4,8 @@ export type ChatToolCatalogItem = {
   description: string;
   exampleUsecases: string[];
   negativeUsecases: string[];
+
+  needsApproval?: boolean;
 };
 
 const CATALOG: ChatToolCatalogItem[] = [
@@ -55,8 +57,9 @@ const CATALOG: ChatToolCatalogItem[] = [
   {
     toolId: "delete_files",
     toolName: "Delete files",
+    needsApproval: true,
     description:
-      "Delete one or more files under the session workspace. Pass paths: string[]. Files only — not directories.",
+      "Delete one or more files under the session workspace. Pass paths: string[]. Files only — not directories. The approval gate pauses this call until the user approves.",
     exampleUsecases: ["Removing a file the agent created or no longer needs."],
     negativeUsecases: [
       "Do not use run_terminal rm.",
@@ -94,8 +97,9 @@ const CATALOG: ChatToolCatalogItem[] = [
   {
     toolId: "run_terminal",
     toolName: "Run terminal",
+    needsApproval: true,
     description:
-      "Run a finite shell command (installs, git, tests, builds). Optional workingDirectory; set background:true for long jobs, then action=logs or stop. Not for declared forever-running apps — those use preview_* (managed app jobs). rm and mv are blocked — use delete_files / move_files.",
+      "Run a finite shell command (installs, git, tests, builds). Read-only commands and local commands run inside the session sandbox. Commands that need network, credentials, or privilege are reviewed first, and only a blocked one pauses for Allow, Allow always, or Reject. Optional workingDirectory; set background:true for long jobs, then action=logs or stop. Not for declared forever-running apps — those use preview_* (managed app jobs). rm and mv are blocked — use delete_files / move_files.",
     exampleUsecases: [
       "Package install, migration, typecheck, test, or git.",
       "Long install/test: background:true, then action=logs."
@@ -275,14 +279,15 @@ const CATALOG: ChatToolCatalogItem[] = [
   {
     toolId: "setup_project_infra",
     toolName: "Setup project infra",
+    needsApproval: true,
     description:
-      "Attach/start a **service** engine for the workspace (Postgres/Mongo today): inject DATABASE_URL / MONGODB_URI. Requires userApproved: true after ask_user. On local/host missing binaries, ask_user then install_project_infra, then retry setup_project_infra. Not for language runtimes (Node/Python) — those use install_project_infra only. Never install host deps via run_terminal.",
+      "Attach/start a **service** engine for the workspace (Postgres/Mongo today): inject DATABASE_URL / MONGODB_URI. The approval gate pauses this call until the user approves. On local/host missing binaries, install_project_infra, then retry setup_project_infra. Not for language runtimes (Node/Python) — those use install_project_infra only. Never install host deps via run_terminal.",
     exampleUsecases: [
       "User approved setting up Postgres/Mongo for DATABASE_URL / MONGODB_URI.",
       "After install_project_infra places mongod, call setup_project_infra to start and inject URI."
     ],
     negativeUsecases: [
-      "Calling without userApproved: true.",
+      "Calling it for consent — the approval gate already pauses the call.",
       "Calling setup_project_infra for node — use install_project_infra dependencyId=node instead.",
       "Installing database servers inside the sandbox via apt or run_terminal.",
       "Ending the turn with only a setup error — use ask_user / install_project_infra."
@@ -291,15 +296,16 @@ const CATALOG: ChatToolCatalogItem[] = [
   {
     toolId: "install_project_infra",
     toolName: "Install project infra",
+    needsApproval: true,
     description:
-      "Privileged host install: download a dependency into ~/.forge/runtime/<id>/<version>/ (folder kept intact; current symlink; session PATH prefers …/current/bin). Adapter registry: node, mongo, postgres (more later). Requires userApproved: true. Host sessions only. For DBs, then call setup_project_infra. For Node, pass dependencyId=node and version=20 (or exact patch) — never dependencyId=node-20; do not call setup afterward.",
+      "Privileged host install: download a dependency into ~/.forge/runtime/<id>/<version>/ (folder kept intact; current symlink; session PATH prefers …/current/bin). Adapter registry: node, mongo, postgres (more later). The approval gate pauses this call until the user approves. Host sessions only. For DBs, then call setup_project_infra. For Node, pass dependencyId=node and version=20 (or exact patch) — never dependencyId=node-20; do not call setup afterward.",
     exampleUsecases: [
       "Local session Node mismatch — user approved install_project_infra dependencyId=node version=20.",
       "Local session missing mongod after setup_project_infra failed — user approved install_project_infra dependencyId=mongo.",
       "Install postgres binaries before setup_project_infra on a fresh machine."
     ],
     negativeUsecases: [
-      "Calling without userApproved: true.",
+      "Calling it for consent — the approval gate already pauses the call.",
       "dependencyId=node-20 — use dependencyId=node with version=20.",
       "Using run_terminal to curl binaries into ~/.forge — sandbox cannot write there.",
       "Cloud sessions for mongo/postgres — use setup_project_infra (Docker) instead.",
@@ -313,7 +319,7 @@ const CATALOG: ChatToolCatalogItem[] = [
       "Pause the turn and show an interactive MCQ or form widget. Keep `prompt` to 1–2 sentences — never dump markdown tables or long env docs in prompt. Split infra consent (MCQ) from env/secrets (form). Form fields may set group and type (text|secret|boolean). After a multi-field form, upsert_workspace_parameter once with items[]. When a DB is unreachable, MCQ: re-provision / paste an alternate URI / skip — do not loop preview_start. Missing host binaries: MCQ including install_project_infra.",
     exampleUsecases: [
       "Ask which Mongo connection string to store before upsert_workspace_parameter — prefill value from .env.example or a local mongo URL.",
-      "Confirm setup_project_infra (Postgres/Mongo) with an MCQ before calling with userApproved: true.",
+      "Ask which Postgres version or connection string to store. Do not use this as the consent step for setup_project_infra or install_project_infra — those tools pause on the approval gate.",
       "Ask the user to approve installing a missing runtime (e.g. python3).",
       "After setup_project_infra fails because mongod is missing: MCQ including install via install_project_infra, start mongod if installed, skip.",
       "When the provisioned DB is down: MCQ re-provision / use another URI / skip."

@@ -10,7 +10,8 @@ Rules:
 - Dependencies must reference other task ids (no cycles)
 - Prefer executor "agent" for coding work
 - Use executor "tool" only with input { toolName, args } for a known direct tool. That object is the invocation envelope, not the task contract. Root tool tasks MUST use an empty inputSchema; put tool arguments in input.args. Do not put toolName or args in inputSchema.
-- Use executor "human" for approvals
+- Prefer executor "agent" (or "tool") with requiresApproval:true for deploy/delete/migrate side effects — the engine pauses before execute
+- Use executor "human" only when a person must produce structured output (e.g. release notes), not as a fake approval agent
 - Mark read-only/compile/test tasks idempotent:true when safe
 - Every task MUST include inputSchema and outputSchema with schemaVersion: 1
 - Object schemas MUST use additionalProperties: false unless open-ended data is required
@@ -51,14 +52,16 @@ Minimal shape example:
       "outputSchema": {"schemaVersion":1,"type":"object","additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"]}
     },
     {
-      "id": "human-review",
-      "description": "Approve before merge",
-      "rationale": "Human gate before merging auth changes.",
-      "executor": "human",
+      "id": "deploy",
+      "description": "Deploy auth change to staging",
+      "rationale": "Ship only after code is ready; human must approve the side effect.",
+      "executor": "agent",
+      "isolation": "inline",
       "dependencies": ["implement"],
       "idempotent": false,
+      "requiresApproval": true,
       "inputSchema": {"schemaVersion":1,"type":"object","additionalProperties":false,"properties":{"implement":{"type":"object","additionalProperties":false,"properties":{"summary":{"type":"string"}},"required":["summary"]}},"required":["implement"]},
-      "outputSchema": {"schemaVersion":1,"type":"object","additionalProperties":false,"properties":{"approved":{"type":"boolean"},"comment":{"type":"string"}},"required":["approved"]}
+      "outputSchema": {"schemaVersion":1,"type":"object","additionalProperties":false,"properties":{"url":{"type":"string"}},"required":["url"]}
     }
   ]
 }`;

@@ -13,6 +13,8 @@ export type PlanShortActs = Pick<
   | "persistPlan"
   | "persistPlanTasks"
   | "persistTask"
+  | "openTaskAttempt"
+  | "closeTaskAttempt"
   | "publishPlanSnapshot"
   | "publishPlanStatus"
   | "publishTaskUpdated"
@@ -77,9 +79,13 @@ export async function persistCtxPlan(opts: {
   const snapshot = snapshotFromCtx({
     ctx: opts.ctx,
     status: opts.status,
-    extras: opts.extras
+    extras: {
+      turnId: opts.ctx.args.turnId,
+      ...opts.extras
+    }
   });
   await opts.ctx.short.persistPlan({
+    id: opts.ctx.planId,
     sessionId: opts.ctx.args.sessionId,
     turnId: opts.ctx.args.turnId,
     workflowId: opts.ctx.workflowId,
@@ -90,7 +96,8 @@ export async function persistCtxPlan(opts: {
     workingMs: opts.ctx.workingMs,
     queuedFollowUp: opts.ctx.queuedFollowUp,
     budgetStopReason: opts.budgetStopReason,
-    snapshot
+
+    snapshot: null
   });
   return snapshot;
 }

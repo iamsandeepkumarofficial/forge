@@ -2,17 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { draftToTasks } from "./agentWorkflowModel.js";
 import { createPlanRunContext } from "./agentPlanLoop.js";
-import {
-  applyExecutionResult,
-  launchReadyTasks,
-  resumeWaitingTask
-} from "./agentPlanLaunch.js";
+import { applyExecutionResult } from "./agentPlanLaunch.js";
+import { launchReadyTasks, resumeWaitingTask } from "./agentPlanDispatch.js";
 import {
   AgentExecutor,
   ExecutorRegistry,
   HumanExecutor,
   ToolExecutor,
-  toolNeedsApproval,
   type TaskExecutor
 } from "./executors/index.js";
 import type { TaskState } from "./agentWorkflowModel.js";
@@ -47,6 +43,8 @@ function stubShort() {
         turnId: "stream-stub",
         workflowId: "agent-task-stream-stub"
       }),
+      openTaskAttempt: async () => ({ attempt: {} }),
+      closeTaskAttempt: async () => ({ attempt: null }),
       prepareTaskInput: async (input: { staticInput?: unknown }) => ({
         ok: true as const,
         input: input.staticInput ?? {}
@@ -75,12 +73,6 @@ function ctxBase(taskId: string): TaskExecutionContext {
 }
 
 describe("executor kinds", () => {
-  it("toolNeedsApproval covers install/deploy/destructive tools", () => {
-    assert.equal(toolNeedsApproval("install_project_infra"), true);
-    assert.equal(toolNeedsApproval("deploy_preview"), true);
-    assert.equal(toolNeedsApproval("read_file"), false);
-  });
-
   it("human execute waits then resume completes", async () => {
     const human = new HumanExecutor();
     const task = draftToTasks(
@@ -131,7 +123,7 @@ describe("executor kinds", () => {
     assert.match(result.error, /toolName/);
   });
 
-  it("tool with toolName calls executeDirectTool not agent", async () => {
+  it("tool with toolName calls executeTool not agent", async () => {
     const calls: string[] = [];
     const tool = new ToolExecutor(async (input) => {
       calls.push(input.toolName);
@@ -207,6 +199,7 @@ describe("executor kinds", () => {
           status: "pending",
           idempotent: false,
           attemptCount: 0,
+          requiresApproval: false,
           waitReason: null,
           inputSchema: emptyObjectSchema(),
           outputSchema: emptyObjectSchema()
@@ -267,6 +260,238 @@ describe("executor kinds", () => {
       kind: "value",
       value: {}
     });
+  });
+
+  it("requiresApproval parks before execute and approve launches once", async () => {
+    let ran = 0;
+    class CountingAgent implements TaskExecutor {
+      async execute() {
+        ran += 1;
+        return {
+          kind: "completed" as const,
+          output: { kind: "value" as const, value: {} }
+        };
+      }
+    }
+    const { short } = stubShort();
+    const ctx = createPlanRunContext({
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "hi",
+        mode: "agent",
+        provider: "openai"
+      },
+      workflowId: "wf",
+      planId: "p1",
+      goal: "g",
+      tasks: draftToTasks(
+        withSchemas({
+          goal: "g",
+          tasks: [
+            {
+              id: "deploy",
+              description: "Deploy",
+              executor: "agent",
+              requiresApproval: true
+            }
+          ]
+        })
+      ),
+      short: short as never,
+      planner: {} as never,
+      maxConcurrency: 1,
+      registry: new ExecutorRegistry().register("agent", new CountingAgent())
+    });
+    await launchReadyTasks({ ctx, toStart: ["deploy"] });
+    assert.equal(ctx.tasks[0]?.status, "waiting");
+    assert.equal(ran, 0);
+    await resumeWaitingTask({
+      ctx,
+      task: ctx.tasks[0]!,
+      payload: { decision: "approve", payload: { comment: "go" } }
+    });
+    assert.equal(ctx.tasks[0]?.status, "pending");
+    assert.equal(ctx.tasks[0]?.approvedForNextLaunch, true);
+    await launchReadyTasks({
+      ctx,
+      toStart: ["deploy"],
+      approvedTaskIds: new Set(["deploy"])
+    });
+    assert.equal(ctx.inFlight.size, 1);
+    const finished = await ctx.inFlight.get("deploy")!.resultPromise;
+    assert.equal(finished.result.kind, "completed");
+    assert.equal(ran, 1);
+  });
+
+  it("tool approval on an agent task records the tool and requeues", async () => {
+    const { short } = stubShort();
+    const ctx = createPlanRunContext({
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "hi",
+        mode: "agent",
+        provider: "openai"
+      },
+      workflowId: "wf",
+      planId: "p1",
+      goal: "g",
+      tasks: draftToTasks(
+        withSchemas({
+          goal: "g",
+          tasks: [
+            {
+              id: "install",
+              description: "Install node",
+              executor: "agent"
+            }
+          ]
+        })
+      ),
+      short: short as never,
+      planner: {} as never,
+      maxConcurrency: 1,
+      registry: new ExecutorRegistry()
+    });
+    ctx.tasks[0]!.status = "waiting";
+    ctx.tasks[0]!.waitReason = {
+      kind: "approval",
+      payload: {
+        toolName: "install_project_infra",
+        args: { dependencyId: "node" }
+      }
+    };
+    await resumeWaitingTask({
+      ctx,
+      task: ctx.tasks[0]!,
+      payload: { decision: "approve" }
+    });
+    assert.equal(ctx.tasks[0]?.status, "pending");
+    assert.deepEqual(ctx.tasks[0]?.approvedToolNames, [
+      'install_project_infra::{"dependencyId":"node"}'
+    ]);
+    assert.match(
+      String(ctx.tasks[0]?.pendingUserAnswer),
+      /install_project_infra/
+    );
+  });
+
+  it("terminal reject remembers the command and does not fail the task", async () => {
+    const { short } = stubShort();
+    const ctx = createPlanRunContext({
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "hi",
+        mode: "agent",
+        provider: "openai"
+      },
+      workflowId: "wf",
+      planId: "p1",
+      goal: "g",
+      tasks: draftToTasks(
+        withSchemas({
+          goal: "g",
+          tasks: [
+            {
+              id: "deploy",
+              description: "Push staging",
+              executor: "agent"
+            }
+          ]
+        })
+      ),
+      short: short as never,
+      planner: {} as never,
+      maxConcurrency: 1,
+      registry: new ExecutorRegistry()
+    });
+    ctx.tasks[0]!.status = "waiting";
+    ctx.tasks[0]!.waitReason = {
+      kind: "approval",
+      payload: {
+        toolName: "run_terminal",
+        command: "git push origin staging",
+        commandKey: "git push origin staging"
+      }
+    };
+    await resumeWaitingTask({
+      ctx,
+      task: ctx.tasks[0]!,
+      payload: { decision: "reject" }
+    });
+    assert.equal(ctx.tasks[0]?.status, "pending");
+    assert.deepEqual(ctx.rejectedTerminalCommands, ["git push origin staging"]);
+    await resumeWaitingTask({
+      ctx,
+      task: {
+        ...ctx.tasks[0]!,
+        status: "waiting",
+        waitReason: {
+          kind: "approval",
+          payload: {
+            toolName: "run_terminal",
+            command: "npx vercel deploy",
+            commandKey: "npx vercel deploy"
+          }
+        }
+      },
+      payload: { decision: "approve", payload: { allowAlways: true } }
+    });
+    assert.deepEqual(ctx.allowedTerminalCommands, ["npx vercel deploy"]);
+  });
+
+  it("requiresApproval reject fails without running", async () => {
+    let ran = 0;
+    class CountingAgent implements TaskExecutor {
+      async execute() {
+        ran += 1;
+        return {
+          kind: "completed" as const,
+          output: { kind: "value" as const, value: {} }
+        };
+      }
+    }
+    const { short } = stubShort();
+    const ctx = createPlanRunContext({
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "hi",
+        mode: "agent",
+        provider: "openai"
+      },
+      workflowId: "wf",
+      planId: "p1",
+      goal: "g",
+      tasks: draftToTasks(
+        withSchemas({
+          goal: "g",
+          tasks: [
+            {
+              id: "deploy",
+              description: "Deploy",
+              executor: "agent",
+              requiresApproval: true
+            }
+          ]
+        })
+      ),
+      short: short as never,
+      planner: {} as never,
+      maxConcurrency: 1,
+      registry: new ExecutorRegistry().register("agent", new CountingAgent())
+    });
+    await launchReadyTasks({ ctx, toStart: ["deploy"] });
+    await resumeWaitingTask({
+      ctx,
+      task: ctx.tasks[0]!,
+      payload: { decision: "reject" }
+    });
+    assert.equal(ctx.tasks[0]?.status, "failed");
+    assert.equal(ctx.tasks[0]?.failureKind, "rejected");
+    assert.equal(ran, 0);
   });
 
   it("human completion unblocks a dependent via resume", async () => {
@@ -473,7 +698,7 @@ describe("executor kinds", () => {
     );
     const src = await readFile(agentPath, "utf8");
     assert.equal(src.includes("ToolExecutor"), false);
-    assert.equal(src.includes("executeDirectTool"), false);
+    assert.equal(src.includes("executeTool"), false);
     assert.equal(src.includes("startChild"), true);
     assert.equal(src.includes("effectiveIsolation"), true);
     assert.equal(typeof AgentExecutor, "function");

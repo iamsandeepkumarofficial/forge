@@ -33,7 +33,7 @@ describe("reactLoop", () => {
           })
         },
         tools: {
-          executeChatTool: async () => ({
+          executeTool: async () => ({
             output: "",
             success: true
           })
@@ -103,7 +103,7 @@ describe("reactLoop", () => {
           }
         },
         tools: {
-          executeChatTool: async (input: { quiet?: boolean }) => {
+          executeTool: async (input: { quiet?: boolean }) => {
             sawQuietOnTool = input.quiet === true;
             return { output: "found", success: true };
           }
@@ -194,7 +194,7 @@ describe("reactLoop", () => {
           }
         },
         tools: {
-          executeChatTool: async () => {
+          executeTool: async () => {
             throw new Error("tools should not run");
           }
         }
@@ -278,7 +278,7 @@ describe("reactLoop", () => {
           }
         },
         tools: {
-          executeChatTool: async () => ({ output: "ok", success: true })
+          executeTool: async () => ({ output: "ok", success: true })
         }
       } as never,
       args: {
@@ -344,7 +344,7 @@ describe("reactLoop", () => {
           }
         },
         tools: {
-          executeChatTool: async (input: { turnId: string }) => {
+          executeTool: async (input: { turnId: string }) => {
             toolTurnId = input.turnId;
             return { output: "", success: true };
           }
@@ -368,5 +368,248 @@ describe("reactLoop", () => {
     assert.equal(llmTurnId, "child-stream");
     assert.equal(sawStreamId, "child-stream");
     assert.equal(toolTurnId, "");
+  });
+
+  it("pauses an approval-gated tool before executeTool", async () => {
+    let ran = 0;
+    const result = await runToolRoundLoop({
+      deps: {
+        short: {
+          loadChatMessages: async () => [],
+          appendChatMessage: async () => undefined,
+          rejectChatToolCall: async () => undefined
+        },
+        llm: {
+          runLlmStep: async () => ({
+            text: "",
+            reasoningText: "",
+            finishReason: "tool_calls",
+            toolCalls: [
+              {
+                toolCallId: "c1",
+                toolName: "install_project_infra",
+                args: { dependencyId: "node", version: "20" }
+              }
+            ]
+          })
+        },
+        tools: {
+          executeTool: async () => {
+            ran += 1;
+            return { output: "installed", success: true };
+          }
+        }
+      } as never,
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "install node",
+        mode: "agent",
+        provider: "openai",
+        quiet: true
+      },
+      currentMode: { value: "agent" },
+      toolNameSet: new Set()
+    });
+    assert.equal(ran, 0);
+    assert.equal(result.pauseForApproval, true);
+    assert.equal(result.approvalWait?.kind, "approval");
+  });
+
+  it("pauses run_terminal until the command is allowed", async () => {
+    let ran = 0;
+    const paused = await runToolRoundLoop({
+      deps: {
+        short: {
+          loadChatMessages: async () => [],
+          appendChatMessage: async () => undefined,
+          rejectChatToolCall: async () => undefined
+        },
+        llm: {
+          runLlmStep: async () => ({
+            text: "",
+            reasoningText: "",
+            finishReason: "tool_calls",
+            toolCalls: [
+              {
+                toolCallId: "c1",
+                toolName: "run_terminal",
+                args: { command: "git push origin staging" }
+              }
+            ]
+          })
+        },
+        tools: {
+          executeTool: async () => {
+            ran += 1;
+            return { output: "pushed", success: true };
+          }
+        }
+      } as never,
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "deploy",
+        mode: "agent",
+        provider: "openai",
+        quiet: true
+      },
+      currentMode: { value: "agent" },
+      toolNameSet: new Set()
+    });
+    assert.equal(ran, 0);
+    assert.equal(paused.pauseForApproval, true);
+  });
+
+  it("runs a read-only terminal command without asking", async () => {
+    let ran = 0;
+    const result = await runToolRoundLoop({
+      deps: {
+        short: {
+          loadChatMessages: async () => [],
+          appendChatMessage: async () => undefined,
+          rejectChatToolCall: async () => undefined
+        },
+        llm: {
+          runLlmStep: async () => ({
+            text: "",
+            reasoningText: "",
+            finishReason: "stop",
+            toolCalls: [
+              {
+                toolCallId: "c1",
+                toolName: "run_terminal",
+                args: { command: "ls node_modules" }
+              }
+            ]
+          })
+        },
+        tools: {
+          executeTool: async () => {
+            ran += 1;
+            return { output: "ok", success: true };
+          }
+        }
+      } as never,
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "look",
+        mode: "agent",
+        provider: "openai",
+        quiet: true
+      },
+      currentMode: { value: "agent" },
+      toolNameSet: new Set(),
+      maxRounds: 1
+    });
+    assert.equal(ran, 1);
+    assert.equal(result.pauseForApproval, false);
+  });
+
+  it("runs an already approved tool", async () => {
+    let ran = 0;
+    let steps = 0;
+    const result = await runToolRoundLoop({
+      deps: {
+        short: {
+          loadChatMessages: async () => [],
+          appendChatMessage: async () => undefined,
+          rejectChatToolCall: async () => undefined
+        },
+        llm: {
+          runLlmStep: async () => {
+            steps += 1;
+            if (steps === 1) {
+              return {
+                text: "",
+                reasoningText: "",
+                finishReason: "tool_calls",
+                toolCalls: [
+                  {
+                    toolCallId: "c1",
+                    toolName: "install_project_infra",
+                    args: { dependencyId: "node" }
+                  }
+                ]
+              };
+            }
+            return {
+              text: "done",
+              reasoningText: "",
+              finishReason: "stop",
+              toolCalls: []
+            };
+          }
+        },
+        tools: {
+          executeTool: async () => {
+            ran += 1;
+            return { output: "installed", success: true };
+          }
+        }
+      } as never,
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "install node",
+        mode: "agent",
+        provider: "openai",
+        quiet: true
+      },
+      currentMode: { value: "agent" },
+      toolNameSet: new Set(),
+      approvedToolNames: ['install_project_infra::{"dependencyId":"node"}']
+    });
+    assert.equal(ran, 1);
+    assert.equal(result.pauseForApproval, false);
+    assert.equal(result.finalText, "done");
+  });
+
+  it("re-asks when the same tool is approved under different args", async () => {
+    let ran = 0;
+    const result = await runToolRoundLoop({
+      deps: {
+        short: {
+          loadChatMessages: async () => [],
+          appendChatMessage: async () => undefined,
+          rejectChatToolCall: async () => undefined
+        },
+        llm: {
+          runLlmStep: async () => ({
+            text: "",
+            reasoningText: "",
+            finishReason: "tool_calls",
+            toolCalls: [
+              {
+                toolCallId: "c1",
+                toolName: "install_project_infra",
+                args: { dependencyId: "node" }
+              }
+            ]
+          })
+        },
+        tools: {
+          executeTool: async () => {
+            ran += 1;
+            return { output: "installed", success: true };
+          }
+        }
+      } as never,
+      args: {
+        sessionId: "s",
+        turnId: "t",
+        userText: "install node",
+        mode: "agent",
+        provider: "openai",
+        quiet: true
+      },
+      currentMode: { value: "agent" },
+      toolNameSet: new Set(),
+      approvedToolNames: ['install_project_infra::{"dependencyId":"python"}'],
+      maxRounds: 1
+    });
+    assert.equal(ran, 0);
+    assert.equal(result.pauseForApproval, true);
   });
 });

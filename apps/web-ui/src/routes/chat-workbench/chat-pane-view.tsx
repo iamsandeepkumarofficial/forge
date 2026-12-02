@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from "react";
 import { ChatComposer } from "../../components/chat-composer.js";
 import type { ComposerAgentMode } from "../../components/chat-composer.js";
 import {
@@ -9,10 +10,23 @@ import type { AskUserProposal } from "../../lib/ask-user.js";
 import type { LlmProvider, UiChatMessage } from "../../lib/chat-agent.js";
 import type { ToolPart } from "../../lib/tool-display.js";
 import { ChatMessageList } from "./chat-message-list.js";
+import {
+  chatWaitStack,
+  waitPrompt,
+  type ChatWaitItem
+} from "./chat-wait-stack.js";
 import { PlanTasksBar } from "./plan-tasks-bar.js";
 import { RunningTerminalsBar } from "./running-terminals-bar.js";
 import type { CommittedTurnStep } from "./committed-turn-step.js";
 import type { PlanCardModel } from "./plan-card.js";
+import type { PlanCardTask } from "./plan-card.js";
+import { ApprovalGateForm } from "./plan-card-body.js";
+
+export type ChatAskUserSubmit = {
+  result: AskUserSubmitResult;
+  proposal: AskUserProposal;
+  taskId?: string;
+};
 
 export type ChatPaneViewProps = {
   sessionId: string;
@@ -41,8 +55,16 @@ export type ChatPaneViewProps = {
   agentMode: ComposerAgentMode;
   onAgentModeChange: (m: ComposerAgentMode) => void;
   pendingAskUser?: AskUserProposal | null;
-  onSubmitAskUser?: (result: AskUserSubmitResult) => void;
+
+  pendingAskUsers?: AskUserProposal[];
+  onSubmitAskUser?: (input: ChatAskUserSubmit) => void;
   askUserSubmitting?: boolean;
+  onSubmitTerminalApproval?: (input: {
+    taskId: string;
+    decision?: "approve" | "reject" | "skip";
+    text?: string;
+    payload?: unknown;
+  }) => void | Promise<void>;
   pendingModeSwitch?: ComposerAgentMode | null;
   modeSwitchRemainingSeconds?: number;
   onConfirmModeSwitch?: () => void;
@@ -102,16 +124,15 @@ export function ChatPaneView(props: ChatPaneViewProps) {
         plan={o.plan}
         onOpenPlan={o.onOpenPlan}
         onBuildPlan={o.onBuildPlan}
-        onForceSendQueued={
-          o.plan?.queuedFollowUp
-            ? () => o.setInput(o.plan?.queuedFollowUp?.text ?? "")
-            : undefined
-        }
       />
-      <ChatPaneAskUserBlock
-        pendingAskUser={o.pendingAskUser}
+      <ChatPaneWaitStack
+        plan={o.plan}
+        proposals={
+          o.pendingAskUsers ?? (o.pendingAskUser ? [o.pendingAskUser] : [])
+        }
         onSubmitAskUser={o.onSubmitAskUser}
         askUserSubmitting={o.askUserSubmitting}
+        onSubmitApproval={o.onSubmitTerminalApproval}
       />
       <ChatPaneComposer o={o} />
     </div>
@@ -161,30 +182,177 @@ function ChatPaneComposer(props: { o: ChatPaneViewProps }) {
   );
 }
 
-function ChatPaneAskUserBlock(props: {
-  pendingAskUser?: AskUserProposal | null;
-  onSubmitAskUser?: (result: AskUserSubmitResult) => void;
+const PEEK_LIP = 22;
+const PEEK_TUCK = 14;
+const PEEK_NARROW = 10;
+
+function waitItemKey(item: ChatWaitItem): string {
+  if (item.kind === "feedback") {
+    return `ask:${item.taskId ?? ""}:${item.proposal.toolCallId ?? item.proposal.prompt}`;
+  }
+  return `${item.kind}:${item.task.id}`;
+}
+
+function peekLabel(item: ChatWaitItem): string {
+  if (item.kind === "feedback") {
+    return item.proposal.prompt.replace(/\s+/g, " ").trim();
+  }
+  if (item.kind === "feedback-text") return waitPrompt(item.task);
+  const payload = item.task.waitReason?.payload;
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const command = (payload as { command?: unknown }).command;
+    if (typeof command === "string" && command.trim()) return command.trim();
+  }
+  return item.task.description;
+}
+
+function ChatPaneWaitStack(props: {
+  plan?: PlanCardModel | null;
+  proposals: AskUserProposal[];
+  onSubmitAskUser?: (input: ChatAskUserSubmit) => void;
   askUserSubmitting?: boolean;
+  onSubmitApproval?: ChatPaneViewProps["onSubmitTerminalApproval"];
 }) {
-  if (!props.pendingAskUser) return null;
+  const items = chatWaitStack({
+    plan: props.plan,
+    proposals: props.proposals
+  });
+  const [frontKey, setFrontKey] = useState<string | null>(null);
+  if (items.length === 0) return null;
+  const keys = items.map(waitItemKey);
+  const selectedKey = frontKey && keys.includes(frontKey) ? frontKey : keys[0]!;
+  const selectedAt = Math.max(0, keys.indexOf(selectedKey));
+  const ordered = [...items.slice(selectedAt), ...items.slice(0, selectedAt)];
+  const front = ordered[0]!;
+  const behind = ordered.slice(1);
+  const waitingOnYou = items.some(
+    (item) => item.kind === "feedback" || item.kind === "feedback-text"
+  );
   return (
     <>
-      <div
-        role="status"
-        className="shrink-0 border-t bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
-      >
-        Waiting on you
-      </div>
-      {props.onSubmitAskUser ? (
-        <div className="shrink-0 border-t px-3 py-2">
-          <AskUserPrompt
-            proposal={props.pendingAskUser}
-            onSubmit={props.onSubmitAskUser}
-            submitting={props.askUserSubmitting}
-          />
+      {waitingOnYou ? (
+        <div
+          role="status"
+          className="shrink-0 border-t bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          Waiting on you
         </div>
       ) : null}
+      <div className="shrink-0 px-3 py-2">
+        <div
+          className="relative mx-auto w-full max-w-lg"
+          style={{ paddingBottom: behind.length * PEEK_LIP }}
+          data-testid="wait-stack"
+        >
+          {behind.map((item, depth) => {
+            const inset = (depth + 1) * PEEK_NARROW;
+            return (
+              <button
+                key={waitItemKey(item)}
+                type="button"
+                className="absolute flex items-end overflow-hidden rounded-lg border border-border bg-card px-3 pb-1 text-left text-[11px] text-muted-foreground shadow-sm hover:text-foreground"
+                style={{
+                  left: inset,
+                  right: inset,
+                  bottom: (behind.length - 1 - depth) * PEEK_LIP,
+                  height: PEEK_LIP + PEEK_TUCK,
+                  zIndex: behind.length - depth
+                }}
+                onClick={() => setFrontKey(waitItemKey(item))}
+              >
+                <span className="min-w-0 truncate">{peekLabel(item)}</span>
+              </button>
+            );
+          })}
+          <div className="relative z-30">{renderWaitFace(front, props)}</div>
+        </div>
+      </div>
     </>
+  );
+}
+
+function renderWaitFace(
+  item: ChatWaitItem,
+  props: {
+    onSubmitAskUser?: (input: ChatAskUserSubmit) => void;
+    askUserSubmitting?: boolean;
+    onSubmitApproval?: ChatPaneViewProps["onSubmitTerminalApproval"];
+  }
+): ReactNode {
+  if (item.kind === "feedback") {
+    if (!props.onSubmitAskUser) return null;
+    return (
+      <AskUserPrompt
+        proposal={item.proposal}
+        submitting={props.askUserSubmitting}
+        onSubmit={(result) =>
+          props.onSubmitAskUser?.({
+            result,
+            proposal: item.proposal,
+            ...(item.taskId ? { taskId: item.taskId } : {})
+          })
+        }
+      />
+    );
+  }
+  if (!props.onSubmitApproval) return null;
+  if (item.kind === "feedback-text") {
+    return <PlanWaitReply task={item.task} onSubmit={props.onSubmitApproval} />;
+  }
+  return (
+    <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
+      <ApprovalGateForm
+        embedded
+        task={item.task}
+        onSubmit={(answer) =>
+          props.onSubmitApproval?.({
+            taskId: item.task.id,
+            decision: answer.decision,
+            ...(answer.payload !== undefined ? { payload: answer.payload } : {})
+          })
+        }
+      />
+    </div>
+  );
+}
+
+function PlanWaitReply(props: {
+  task: PlanCardTask;
+  onSubmit: (input: { taskId: string; text: string }) => void | Promise<void>;
+}) {
+  const [text, setText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const prompt = waitPrompt(props.task);
+  return (
+    <form
+      className="space-y-2 rounded-lg border border-border bg-card p-3 shadow-sm"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const answer = text.trim();
+        if (!answer || submitting) return;
+        setSubmitting(true);
+        void Promise.resolve(
+          props.onSubmit({ taskId: props.task.id, text: answer })
+        ).finally(() => setSubmitting(false));
+      }}
+    >
+      <p className="text-xs text-muted-foreground">{prompt}</p>
+      <div className="flex gap-2">
+        <input
+          className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
+          value={text}
+          placeholder="Reply"
+          onChange={(event) => setText(event.target.value)}
+        />
+        <button
+          type="submit"
+          disabled={submitting || !text.trim()}
+          className="rounded border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+        >
+          Send
+        </button>
+      </div>
+    </form>
   );
 }
 

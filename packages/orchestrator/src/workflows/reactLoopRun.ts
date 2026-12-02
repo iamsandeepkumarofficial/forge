@@ -1,5 +1,7 @@
+import type { TaskWaitReason } from "@forge/core";
+import type { TerminalGrants } from "./gates/terminalApproval.js";
+import type { ClassifyTerminalFn } from "./executors/tool.js";
 import type * as activities from "../activities/index.js";
-import { MAX_TOOL_ROUNDS, roundCapNotice } from "./chatTurnLimits.js";
 import { tryParseJsonObject } from "./jsonText.js";
 import {
   type ChatAgentMode,
@@ -9,8 +11,7 @@ import {
   appendLoopUserMessage,
   applyToolStep,
   chunkTurnId,
-  type ReactLoopDeps,
-  type ReactLoopResult
+  type ReactLoopDeps
 } from "./reactLoopTools.js";
 import { acceptStructuredOutput, schemaRepairText } from "./reactLoop.js";
 
@@ -25,7 +26,13 @@ export type LlmActs = {
   runLlmStep: (typeof activities)["runLlmStep"];
 };
 export type ToolActs = {
-  executeChatTool: (typeof activities)["executeChatTool"];
+  executeTool: (typeof activities)["executeTool"];
+  classifyTerminal?: (input: {
+    command: string;
+    commandKey: string;
+    sessionId: string;
+    turnId: string;
+  }) => Promise<"allow" | "ask">;
 };
 
 export type ToolCallLike = {
@@ -177,6 +184,9 @@ async function continueAfterTools(input: {
     args: InteractiveChatTurnArgs;
     currentMode: { value: ChatAgentMode };
     toolNameSet: Set<string>;
+    approvedToolNames?: readonly string[];
+    terminalGrants?: TerminalGrants & { allowOnce?: string[] };
+    classifyTerminal?: ClassifyTerminalFn;
   };
   step: {
     text: string;
@@ -191,6 +201,9 @@ async function continueAfterTools(input: {
   count: number;
   pendingToolsAtCap: boolean;
   pauseForUserInput: boolean;
+  pauseForApproval: boolean;
+  approvalWait?: TaskWaitReason;
+  userInput?: Record<string, unknown>;
   messages: LoopMessage[];
 }> {
   const applied = await applyToolStep({
@@ -206,13 +219,19 @@ async function continueAfterTools(input: {
     toolCalls: input.step.toolCalls,
     toolNameSet: input.opts.toolNameSet,
     currentMode: input.opts.currentMode,
-    messages: input.messages
+    messages: input.messages,
+    approvedToolNames: input.opts.approvedToolNames,
+    terminalGrants: input.opts.terminalGrants,
+    classifyTerminal: input.opts.classifyTerminal
   });
-  if (applied.pauseForUserInput) {
+  if (applied.pauseForUserInput || applied.pauseForApproval) {
     return {
       count: applied.count,
       pendingToolsAtCap: false,
-      pauseForUserInput: true,
+      pauseForUserInput: applied.pauseForUserInput,
+      pauseForApproval: applied.pauseForApproval,
+      ...(applied.approvalWait ? { approvalWait: applied.approvalWait } : {}),
+      ...(applied.userInput ? { userInput: applied.userInput } : {}),
       messages: input.messages
     };
   }
@@ -225,6 +244,7 @@ async function continueAfterTools(input: {
     count: applied.count,
     pendingToolsAtCap: true,
     pauseForUserInput: false,
+    pauseForApproval: false,
     messages
   };
 }
@@ -236,6 +256,9 @@ type LoopRound = {
   toolCallCountDelta: number;
   pendingToolsAtCap: boolean;
   pauseForUserInput: boolean;
+  pauseForApproval: boolean;
+  approvalWait?: TaskWaitReason;
+  userInput?: Record<string, unknown>;
   structuredOutput?: unknown;
   messages: LoopMessage[];
   finalizeMode: boolean;
@@ -249,6 +272,9 @@ type LoopRoundInput = {
     currentMode: { value: ChatAgentMode };
     toolNameSet: Set<string>;
     outputSchema?: Record<string, unknown>;
+    approvedToolNames?: readonly string[];
+    terminalGrants?: TerminalGrants & { allowOnce?: string[] };
+    classifyTerminal?: ClassifyTerminalFn;
   };
   quiet: boolean;
   messages: LoopMessage[];
@@ -295,6 +321,7 @@ async function finishSchemaRound(opts: {
     toolCallCountDelta: 0,
     pendingToolsAtCap: false,
     pauseForUserInput: false,
+    pauseForApproval: false,
     structuredOutput: stopped.structuredOutput,
     messages: stopped.messages,
     finalizeMode: stopped.finalizeMode,
@@ -320,89 +347,22 @@ async function finishToolRound(opts: {
     toolCallCountDelta: continued.count,
     pendingToolsAtCap: continued.pendingToolsAtCap,
     pauseForUserInput: continued.pauseForUserInput,
+    pauseForApproval: continued.pauseForApproval,
+    ...(continued.approvalWait ? { approvalWait: continued.approvalWait } : {}),
+    ...(continued.userInput ? { userInput: continued.userInput } : {}),
     messages: continued.messages,
     finalizeMode: opts.input.finalizeMode,
     outputRepairs: opts.input.outputRepairs
   };
 }
 
-async function takeLoopRound(input: LoopRoundInput): Promise<LoopRound> {
+export async function takeLoopRound(input: LoopRoundInput): Promise<LoopRound> {
   const step = await requestLoopStep(input);
   if (!step.toolCalls.length) return finishSchemaRound({ input, step });
   return finishToolRound({ input, step });
 }
 
-export async function runToolRoundLoop(opts: {
-  deps: ReactLoopDeps;
-  args: InteractiveChatTurnArgs;
-  currentMode: { value: ChatAgentMode };
-  toolNameSet: Set<string>;
-  maxRounds?: number;
-
-  outputSchema?: Record<string, unknown>;
-
-  seedMessages?: LoopMessage[];
-}): Promise<ReactLoopResult> {
-  const maxRounds = opts.maxRounds ?? MAX_TOOL_ROUNDS;
-  const quiet = opts.args.quiet === true;
-  const seed = opts.seedMessages ?? [];
-  const withSeed = (loaded: LoopMessage[]) =>
-    seed.length > 0 ? [...seed, ...loaded] : loaded;
-  let rounds = 0;
-  let finalText = "";
-  let finalReasoningText = "";
-  let toolCallCount = 0;
-  let pendingToolsAtCap = false;
-  let pauseForUserInput = false;
-  let structuredOutput: unknown;
-  let outputRepairs = 0;
-  let finalizeMode = !opts.outputSchema;
-  let messages: LoopMessage[] = quiet
-    ? [...seed]
-    : withSeed(await opts.deps.short.loadChatMessages(opts.args.sessionId));
-  while (rounds < maxRounds) {
-    rounds += 1;
-    const advanced = await takeLoopRound({
-      opts,
-      quiet,
-      messages,
-      withSeed,
-      finalizeMode,
-      outputRepairs
-    });
-    if (advanced.finalText) finalText = advanced.finalText;
-    if (advanced.finalReasoningText) {
-      finalReasoningText = advanced.finalReasoningText;
-    }
-    messages = advanced.messages;
-    finalizeMode = advanced.finalizeMode;
-    outputRepairs = advanced.outputRepairs;
-    toolCallCount += advanced.toolCallCountDelta;
-    pendingToolsAtCap = advanced.pendingToolsAtCap;
-    if (advanced.structuredOutput !== undefined) {
-      structuredOutput = advanced.structuredOutput;
-    }
-    if (advanced.pauseForUserInput) {
-      pauseForUserInput = true;
-      break;
-    }
-    if (advanced.stop) break;
-  }
-  if (pendingToolsAtCap && rounds >= maxRounds) {
-    finalText = [finalText.trim(), roundCapNotice(maxRounds)]
-      .filter(Boolean)
-      .join("\n\n");
-  }
-  return {
-    rounds,
-    finalText,
-    finalReasoningText,
-    toolCallCount,
-    pauseForUserInput,
-    ...(structuredOutput !== undefined ? { structuredOutput } : {})
-  };
-}
-
+export { runToolRoundLoop } from "./reactLoopCycle.js";
 export {
   appendLoopUserMessage,
   applyToolStep,

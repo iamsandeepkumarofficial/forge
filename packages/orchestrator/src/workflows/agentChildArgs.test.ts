@@ -14,6 +14,7 @@ describe("agentChildArgs", () => {
       dependencies: [],
       status: "running" as const,
       idempotent: false,
+      requiresApproval: false,
       attemptCount: 1,
       waitReason: null,
       inputSchema: schema,
