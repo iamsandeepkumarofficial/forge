@@ -1,4 +1,5 @@
 import type { ModelMessage } from "ai";
+import { modelTextFromUserParts } from "@forge/core";
 import type { StoredMessage } from "./chatApi.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -18,6 +19,10 @@ function textFromParts(parts: unknown[]): string {
     .filter((p) => p.type === "text" && typeof p.text === "string")
     .map((p) => p.text as string)
     .join("\n");
+}
+
+function userTextFromParts(parts: unknown[]): string {
+  return modelTextFromUserParts(parts) || textFromParts(parts);
 }
 
 function toolInvocationParts(parts: unknown[]): Record<string, unknown>[] {
@@ -167,7 +172,8 @@ export function partsToModelMessages(
     const parts = Array.isArray(m.parts) ? m.parts : [];
     const text = textFromParts(parts);
     if (m.role === "user") {
-      out.push({ role: "user", content: text || "(empty)" });
+      const userText = userTextFromParts(parts);
+      out.push({ role: "user", content: userText || "(empty)" });
     } else if (m.role === "assistant") {
       const toolParts = toolInvocationParts(parts);
       if (toolParts.length > 0) {

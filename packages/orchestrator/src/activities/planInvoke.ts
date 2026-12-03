@@ -213,6 +213,19 @@ export async function callPlannerText(opts: {
   return result.text;
 }
 
+export function summarizePlanValidationErrors(
+  errors: ReadonlyArray<{ message: string }>
+): string {
+  const counts = new Map<string, number>();
+  for (const error of errors) {
+    const key = error.message.replace(/Task "[^"]+"/g, "Task");
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([message, count]) => (count > 1 ? `${message} (×${count})` : message))
+    .join("; ");
+}
+
 export async function invokePlannerWithRetries(opts: {
   provider: string;
   model?: string;
@@ -245,7 +258,7 @@ export async function invokePlannerWithRetries(opts: {
       });
       const validated = validatePlanDraft(object);
       if (validated.ok) return validated.plan;
-      lastError = validated.errors.map((e) => e.message).join("; ");
+      lastError = summarizePlanValidationErrors(validated.errors);
     } catch (err) {
       lastError = errorMessage(err);
     }

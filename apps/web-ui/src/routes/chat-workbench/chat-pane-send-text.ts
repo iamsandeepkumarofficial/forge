@@ -11,7 +11,11 @@ import {
   mergeSessionMessagesForUi,
   type ToolPart
 } from "../../lib/tool-display.js";
-import { readAttachmentsAsText, runChatSend } from "./chat-pane-send.js";
+import {
+  readFilesAsAttachments,
+  userPartsForSend
+} from "./chat-attachments.js";
+import { runChatSend } from "./chat-pane-send.js";
 import { applyTurnStreamEvent } from "./chat-pane-stream-events.js";
 
 export type SendChatPaneTextOptions = {
@@ -61,7 +65,10 @@ export function planAfterMessageTruncate<
   return plan;
 }
 
-function beginOptimisticSend(options: SendChatPaneTextOptions, text: string) {
+function beginOptimisticSend(
+  options: SendChatPaneTextOptions,
+  parts: Array<Record<string, unknown>>
+) {
   options.setInput("");
   options.setAttachments([]);
   options.setError(null);
@@ -73,20 +80,23 @@ function beginOptimisticSend(options: SendChatPaneTextOptions, text: string) {
     {
       id: `local-user-${Date.now()}`,
       role: "user",
-      parts: [{ type: "text", text }]
+      parts
     }
   ]);
 }
 
-async function queueFollowUpWhileStreaming(
-  options: SendChatPaneTextOptions,
-  text: string
-): Promise<void> {
+async function queueFollowUpWhileStreaming(input: {
+  options: SendChatPaneTextOptions;
+  text: string;
+  attachments: Array<{ name: string; text: string }>;
+}): Promise<void> {
+  const { options, text, attachments } = input;
   options.setInput("");
   options.setAttachments([]);
   try {
     const result = await startChatTurn(options.sessionId, {
       text,
+      ...(attachments.length ? { attachments } : {}),
       provider: options.provider,
       model: options.autoModel
         ? undefined
@@ -134,19 +144,18 @@ async function truncateBeforeSend(
 export async function sendChatPaneText(
   options: SendChatPaneTextOptions
 ): Promise<void> {
-  const attachmentBlock = await readAttachmentsAsText(options.attachments);
-  const text = [options.raw.trim(), attachmentBlock]
-    .filter(Boolean)
-    .join("\n\n");
-  if (!text) return;
+  const text = options.raw.trim();
+  const attachments = await readFilesAsAttachments(options.attachments);
+  if (!text && attachments.length === 0) return;
+  const parts = userPartsForSend({ text, attachments });
   const isQueue = options.status === "streaming";
   if (options.status !== "ready" && !isQueue) return;
   if (!(await truncateBeforeSend(options))) return;
   if (isQueue) {
-    await queueFollowUpWhileStreaming(options, text);
+    await queueFollowUpWhileStreaming({ options, text, attachments });
     return;
   }
-  beginOptimisticSend(options, text);
+  beginOptimisticSend(options, parts);
   const ac = new AbortController();
   options.streamAbortRef.current = ac;
   try {
@@ -154,6 +163,7 @@ export async function sendChatPaneText(
     const rows = await runChatSend({
       sessionId: options.sessionId,
       text,
+      attachments,
       provider: options.provider,
       model: options.autoModel
         ? undefined

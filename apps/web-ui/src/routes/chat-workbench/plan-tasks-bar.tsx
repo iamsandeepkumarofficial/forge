@@ -8,10 +8,12 @@ import {
   ListTree,
   X
 } from "lucide-react";
-import type {
-  PlanCardModel,
-  PlanCardTask,
-  PlanCardTaskStatus
+import {
+  completedTaskIds,
+  taskStatusLabel,
+  type PlanCardModel,
+  type PlanCardTask,
+  type PlanCardTaskStatus
 } from "./plan-card.js";
 
 function countLabel(plan: PlanCardModel): string {
@@ -55,7 +57,8 @@ function TaskStatusIcon({ status }: { status: PlanCardTaskStatus }) {
   }
 }
 
-function PlanTaskRow({ task }: { task: PlanCardTask }) {
+function PlanTaskRow(props: { task: PlanCardTask; completed: Set<string> }) {
+  const { task, completed } = props;
   return (
     <li
       className="flex items-start gap-1.5 rounded px-1.5 py-1 hover:bg-muted"
@@ -67,8 +70,13 @@ function PlanTaskRow({ task }: { task: PlanCardTask }) {
       <span className="min-w-0 flex-1 truncate text-[0.7rem] font-medium text-foreground">
         {task.description}
       </span>
+      {task.requiresApproval && task.status === "pending" ? (
+        <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1 text-[0.6rem] text-amber-800 dark:text-amber-300">
+          Approval
+        </span>
+      ) : null}
       <span className="shrink-0 text-[0.65rem] capitalize text-muted-foreground">
-        {task.status}
+        {taskStatusLabel(task, completed)}
       </span>
     </li>
   );
@@ -79,6 +87,7 @@ export function PlanTasksBar(props: {
   onOpenPlan?: () => void;
 }) {
   const { plan, onOpenPlan } = props;
+  const completed = completedTaskIds(plan.tasks);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -124,7 +133,7 @@ export function PlanTasksBar(props: {
       {expanded ? (
         <ol className="mt-1 max-h-48 space-y-0.5 overflow-y-auto">
           {plan.tasks.map((task) => (
-            <PlanTaskRow key={task.id} task={task} />
+            <PlanTaskRow key={task.id} task={task} completed={completed} />
           ))}
         </ol>
       ) : null}

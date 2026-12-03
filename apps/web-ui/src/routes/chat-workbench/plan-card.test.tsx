@@ -74,6 +74,62 @@ describe("PlanCard", () => {
     expect(screen.getByText("Running")).toBeTruthy();
   });
 
+  it("labels pending rows as Ready, Retry, or Pending from phase", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Ship login",
+      status: "running",
+      version: 1,
+      tasks: [
+        {
+          id: "inspect",
+          description: "Inspect auth",
+          status: "completed",
+          dependencies: []
+        },
+        {
+          id: "ready",
+          description: "Ready task",
+          status: "pending",
+          dependencies: ["inspect"],
+          attemptCount: 0
+        },
+        {
+          id: "retry",
+          description: "Retry task",
+          status: "pending",
+          dependencies: ["inspect"],
+          attemptCount: 1
+        },
+        {
+          id: "blocked",
+          description: "Blocked task",
+          status: "pending",
+          dependencies: ["ready"],
+          attemptCount: 0
+        }
+      ]
+    });
+    render(<PlanCard plan={plan!} />);
+    expect(screen.getByText("Ready")).toBeTruthy();
+    expect(screen.getByText("Retry")).toBeTruthy();
+    expect(screen.getByText("Pending")).toBeTruthy();
+    const rows = screen.getAllByRole("listitem");
+    expect(
+      rows.some(
+        (row) =>
+          row.getAttribute("data-task-status") === "pending" &&
+          row.textContent?.includes("Ready")
+      )
+    ).toBe(true);
+    expect(
+      rows.some(
+        (row) =>
+          row.getAttribute("data-task-status") === "pending" &&
+          row.textContent?.includes("Retry")
+      )
+    ).toBe(true);
+  });
+
   it("maps and renders fluid sections plus task rationale", () => {
     const plan = planCardFromSnapshot({
       goal: "Ship login",
@@ -165,6 +221,9 @@ describe("PlanCard", () => {
     });
     render(<PlanCard plan={plan!} onHumanAnswer={onHumanAnswer} />);
     expect(screen.getByText(/Approval required/)).toBeTruthy();
+    await act(async () => {
+      screen.getByRole("button", { name: "Reject with a comment" }).click();
+    });
     await act(async () => {
       screen.getByRole("button", { name: "Reject" }).click();
     });
@@ -308,5 +367,96 @@ describe("PlanCard", () => {
     const area = screen.getByRole("textbox") as HTMLTextAreaElement;
     expect(area.value).toContain('"company"');
     expect(area.value).toContain('"name"');
+  });
+
+  it("shows pre-build Approval required badge and distinct waiting labels", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Ship",
+      status: "planned",
+      version: 1,
+      tasks: [
+        {
+          id: "deploy",
+          description: "Deploy to prod",
+          status: "pending",
+          executor: "agent",
+          requiresApproval: true
+        },
+        {
+          id: "review",
+          description: "Review notes",
+          status: "waiting",
+          executor: "human"
+        },
+        {
+          id: "ask",
+          description: "Ask env",
+          status: "waiting",
+          executor: "agent",
+          waitReason: { kind: "ask_user" }
+        }
+      ]
+    });
+    render(<PlanCard plan={plan!} />);
+    expect(screen.getByText("Approval required")).toBeTruthy();
+    expect(screen.getByText("Waiting for human")).toBeTruthy();
+    expect(screen.getByText("Waiting for input")).toBeTruthy();
+  });
+
+  it("expands attempt history when clicking Attempt badge", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        attempts: [
+          {
+            attempt: 1,
+            status: "failed",
+            failureKind: "transient",
+            error: "network blip",
+            startedAt: "2026-12-03T10:00:00.000Z",
+            finishedAt: "2026-12-03T10:00:02.000Z"
+          },
+          {
+            attempt: 2,
+            status: "completed",
+            output: { kind: "value", value: { ok: true } },
+            startedAt: "2026-12-03T10:00:03.000Z",
+            finishedAt: "2026-12-03T10:00:04.500Z"
+          }
+        ]
+      })
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const plan = planCardFromSnapshot({
+        id: "plan-1",
+        goal: "Ship",
+        status: "completed",
+        version: 1,
+        tasks: [
+          {
+            id: "build",
+            description: "Build app",
+            status: "completed",
+            attemptCount: 2
+          }
+        ]
+      });
+      render(<PlanCard plan={plan!} sessionId="s1" />);
+      await act(async () => {
+        screen.getByRole("button", { name: "Attempt 2 of 3" }).click();
+      });
+      expect(screen.getByText("Attempt #1")).toBeTruthy();
+      expect(screen.getByText("network blip")).toBeTruthy();
+      expect(screen.getByText("Attempt #2")).toBeTruthy();
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "/api/sessions/s1/plans/plan-1/tasks/build/attempts?version=1"
+        ),
+        expect.anything()
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -44,6 +44,7 @@ export async function planJsonWithLiveTasks(
       idempotent: t.idempotent,
       requiresApproval: fromMd?.requiresApproval ?? t.requiresApproval,
       attemptCount: t.attemptCount,
+      retryCount: Math.max(0, t.attemptCount - 1),
       waitReason: t.waitReason,
       error: t.error,
       ...(t.failureKind ? { failureKind: t.failureKind } : {}),
@@ -111,6 +112,50 @@ export async function handleGetCurrentPlan(options: {
       plan: json,
       tasks: Array.isArray(json.tasks) ? json.tasks : []
     });
+  } catch (err) {
+    res
+      .status(N_500)
+      .json({ error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+export async function handleListTaskAttempts(options: {
+  req: Request;
+  res: Response;
+  features: ChatFeatureRepository;
+}): Promise<void> {
+  const { req, res, features } = options;
+  const sessionId = String(req.params.sessionId ?? "");
+  const planId = String(req.params.planId ?? "");
+  const taskId = String(req.params.taskId ?? "");
+  const userId = (req as AuthedRequest).forgeUser.id;
+  try {
+    const card = await features.getBySessionId(sessionId);
+    if (card && card.userId !== userId) {
+      res.status(N_404).json({ error: "session not found" });
+      return;
+    }
+    const plans = new WorkflowPlanRepository();
+    const plan = await plans.getById(planId);
+    if (!plan || plan.sessionId !== sessionId) {
+      res.status(N_404).json({ error: "plan not found" });
+      return;
+    }
+    const rawVersion = req.query?.version;
+    const parsedVersion =
+      typeof rawVersion === "string" && /^\d+$/.test(rawVersion)
+        ? Number(rawVersion)
+        : null;
+    const version =
+      parsedVersion !== null && parsedVersion > 0
+        ? parsedVersion
+        : plan.version;
+    const attempts = await plans.listTaskAttempts({
+      planId,
+      version,
+      taskId
+    });
+    res.json({ attempts });
   } catch (err) {
     res
       .status(N_500)

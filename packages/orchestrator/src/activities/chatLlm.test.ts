@@ -86,11 +86,11 @@ describe("chatLlm", () => {
 
   it("shouldFlushDeltaBatch flushes on size or time", () => {
     assert.equal(
-      shouldFlushDeltaBatch({ bufferLength: 64, elapsedMs: 0 }),
+      shouldFlushDeltaBatch({ bufferLength: 512, elapsedMs: 0 }),
       true
     );
     assert.equal(
-      shouldFlushDeltaBatch({ bufferLength: 10, elapsedMs: 50 }),
+      shouldFlushDeltaBatch({ bufferLength: 10, elapsedMs: 200 }),
       true
     );
     assert.equal(

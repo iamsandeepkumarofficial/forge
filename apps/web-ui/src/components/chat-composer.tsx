@@ -20,6 +20,10 @@ import {
   ContextUsageRing,
   useContextUsage
 } from "./context-usage.js";
+import {
+  shouldAttachPasteAsFile,
+  textFileFromPaste
+} from "./chat-composer-paste.js";
 
 export type { ComposerAgentMode } from "./chat-composer-shared.js";
 export {
@@ -282,6 +286,38 @@ function useComposerContextDismiss() {
   return { contextWrapRef, contextOpen, setContextOpen };
 }
 
+function ComposerInput(options: {
+  value: string;
+  onChange: (value: string) => void;
+  onSend: () => void;
+  onAttachFiles: (files: File[]) => void;
+  canSend: boolean;
+  canQueue?: boolean;
+  placeholder: string;
+}) {
+  return (
+    <textarea
+      value={options.value}
+      onChange={(e) => options.onChange(e.target.value)}
+      onPaste={(e) => {
+        const pasted = e.clipboardData?.getData("text/plain") ?? "";
+        if (!shouldAttachPasteAsFile(pasted)) return;
+        e.preventDefault();
+        options.onAttachFiles([textFileFromPaste(pasted)]);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          if (options.canSend || options.canQueue) options.onSend();
+        }
+      }}
+      placeholder={options.placeholder}
+      rows={2}
+      className="w-full resize-none bg-transparent px-3 pt-3 pb-2 text-sm outline-none placeholder:text-muted-foreground"
+    />
+  );
+}
+
 export function ChatComposer(props: ChatComposerProps) {
   const {
     sessionId,
@@ -323,18 +359,14 @@ export function ChatComposer(props: ChatComposerProps) {
             attachments={attachments}
             onRemoveAttachment={onRemoveAttachment}
           />
-          <textarea
+          <ComposerInput
             value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                if (canSend || canQueue) onSend();
-              }
-            }}
+            onChange={onChange}
+            onSend={onSend}
+            onAttachFiles={props.onAttachFiles}
+            canSend={canSend}
+            canQueue={canQueue}
             placeholder={placeholder}
-            rows={2}
-            className="w-full resize-none bg-transparent px-3 pt-3 pb-2 text-sm outline-none placeholder:text-muted-foreground"
           />
           <ComposerToolbar
             props={props}

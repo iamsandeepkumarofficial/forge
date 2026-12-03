@@ -1,6 +1,7 @@
 import {
   MAX_AGENTS_PER_INSTANCE,
   MAX_AGENTS_PER_RUN,
+  deriveTaskPhase,
   readyTaskIds
 } from "@forge/core";
 
@@ -8,6 +9,7 @@ export type SchedulableTask = {
   id: string;
   dependencies?: string[];
   status: string;
+  attemptCount?: number;
 };
 
 export type ScheduleDecision = {
@@ -35,7 +37,7 @@ export function scheduleReadyTasks(opts: {
   const toStart = ready.slice(0, slots);
   const pendingExtra = ready.slice(slots);
   const blocked = opts.tasks
-    .filter((t) => t.status === "pending" && !ready.includes(t.id))
+    .filter((t) => deriveTaskPhase(t, opts.completed) === "blocked")
     .map((t) => t.id);
   return {
     toStart,

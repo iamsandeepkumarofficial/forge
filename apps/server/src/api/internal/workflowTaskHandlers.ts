@@ -15,6 +15,7 @@ import {
 
 const N_400 = 400;
 const N_404 = 404;
+const N_409 = 409;
 const N_500 = 500;
 
 export async function handleUpsertTaskAttempt(options: {
@@ -78,6 +79,23 @@ export async function handlePatchTaskAttempt(options: {
         : Number(body.version ?? 1);
     if (attemptNum === null) {
       res.status(N_400).json({ error: "attempt must be a positive integer" });
+      return;
+    }
+    const existingAttempts = await workflowPlans().listTaskAttempts({
+      planId,
+      version,
+      taskId
+    });
+    const current = existingAttempts.find((a) => a.attempt === attemptNum);
+    if (
+      current?.status === "cancelled" &&
+      body.status !== undefined &&
+      body.status !== "cancelled"
+    ) {
+      res.status(N_409).json({
+        error: "cancelled_attempt_immutable",
+        attempt: current
+      });
       return;
     }
     const status = parseTaskStatus(body.status);

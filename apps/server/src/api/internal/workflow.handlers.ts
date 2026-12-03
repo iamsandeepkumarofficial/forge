@@ -214,7 +214,7 @@ function hydratePlanRowFromMarkdown(input: {
   const { plan, tasks, fromFile } = input;
   const parsed = fromFile?.parsed;
   const byId = new Map((parsed?.tasks ?? []).map((t) => [t.id, t]));
-  const hydratedTasks = tasks.map((t) => {
+  const hydratedTasks: Array<Record<string, unknown>> = tasks.map((t) => {
     const fromMd = byId.get(t.id);
     return {
       ...t,

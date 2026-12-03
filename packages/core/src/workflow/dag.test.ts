@@ -246,4 +246,29 @@ describe("validatePlanDraft", () => {
     });
     assert.equal(r.ok, true);
   });
+
+  it("preserves requiresApproval booleans on validated tasks", () => {
+    const r = validatePlanDraft({
+      goal: "Hero update",
+      tasks: [
+        {
+          ...task({ id: "inspect", description: "Inspect repo" }),
+          requiresApproval: false
+        },
+        {
+          ...task({
+            id: "update-copy",
+            description: "Update hero copy",
+            dependencies: ["inspect"]
+          }),
+          requiresApproval: true
+        }
+      ]
+    });
+    assert.equal(r.ok, true);
+    if (r.ok) {
+      assert.equal(r.plan.tasks[0]?.requiresApproval, false);
+      assert.equal(r.plan.tasks[1]?.requiresApproval, true);
+    }
+  });
 });

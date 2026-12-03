@@ -26,6 +26,7 @@ export type ChatTurnOptions = {
   sessionId: string;
   turnId: string;
   userText: string;
+  attachments?: Array<{ name: string; text: string }>;
   mode: AgentMode | "plan" | "build";
   provider: string;
   model?: string;

@@ -184,8 +184,7 @@ export async function streamLlmStepText(opts: {
       }),
       detail: {
         detail: `runLlmStep:${opts.turnId}`,
-        systemPromptChars: opts.baseSystem.length,
-        systemPrompt: opts.baseSystem
+        systemPromptChars: opts.baseSystem.length
       }
     });
   } catch (err) {

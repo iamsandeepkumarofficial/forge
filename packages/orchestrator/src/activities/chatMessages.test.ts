@@ -4,6 +4,30 @@ import { partsToModelMessages, sanitizeToolCallPairs } from "./chatMessages.js";
 import type { ModelMessage } from "ai";
 
 describe("chatMessages", () => {
+  it("partsToModelMessages expands pasted attachments as inline text", () => {
+    const messages = partsToModelMessages([
+      {
+        id: "1",
+        role: "user",
+        parts: [
+          { type: "text", text: "Review" },
+          {
+            type: "attached_text",
+            name: "pasted.txt",
+            text: "secret dump"
+          }
+        ]
+      }
+    ]);
+    const content = String(
+      messages[0] && "content" in messages[0] ? messages[0].content : ""
+    );
+    assert.match(content, /Review/);
+    assert.match(content, /secret dump/);
+    assert.match(content, /not a workspace file/i);
+    assert.doesNotMatch(content, /Attached file:/);
+  });
+
   it("partsToModelMessages maps roles and sanitizes orphan tool calls", () => {
     const messages = partsToModelMessages([
       {

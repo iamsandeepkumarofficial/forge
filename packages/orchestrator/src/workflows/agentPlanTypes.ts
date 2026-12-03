@@ -13,6 +13,7 @@ import type { ExecutorRegistry } from "./executors/index.js";
 export type InFlight = {
   taskId: string;
   worktreePath: string | null;
+  cancel?: () => void;
   resultPromise: Promise<{
     taskId: string;
     result: ExecutionResult;
@@ -58,6 +59,8 @@ export type PlanRunContext = {
 
   buildRequested: boolean;
   cancelRequested: boolean;
+  cancelPromise: Promise<void>;
+  triggerCancel: () => void;
   lastTick: number;
   rounds: number;
   toolCallCount: number;

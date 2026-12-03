@@ -1,8 +1,11 @@
-import { useState } from "react";
 import { TaskLiveStream } from "./task-live-stream.js";
 import { HumanOutputForm } from "./human-output-form.js";
+import { deriveTaskPhase } from "@forge/core";
+import { ApprovalGateForm } from "./approval-gate-form.js";
+import { TaskAttemptsList, useTaskAttempts } from "./task-attempts-list.js";
 import {
   MAX_TASK_ATTEMPTS,
+  completedTaskIds,
   statusClass,
   taskStatusLabel,
   terminalCommandFromWait,
@@ -10,114 +13,24 @@ import {
   type PlanCardTask
 } from "./plan-card.js";
 
-function ApprovalGateActions(props: {
-  command: string | null;
-  submitting: boolean;
-  onSend: (decision: "approve" | "reject", allowAlways?: boolean) => void;
-}) {
-  return (
-    <div className="flex flex-wrap gap-2">
-      <button
-        type="button"
-        disabled={props.submitting}
-        className="rounded border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-        onClick={() => props.onSend("approve")}
-      >
-        {props.command ? "Allow" : "Approve"}
-      </button>
-      {props.command ? (
-        <button
-          type="button"
-          disabled={props.submitting}
-          className="rounded border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-          onClick={() => props.onSend("approve", true)}
-        >
-          Allow always
-        </button>
-      ) : null}
-      <button
-        type="button"
-        disabled={props.submitting}
-        className="rounded border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-        onClick={() => props.onSend("reject")}
-      >
-        Reject
-      </button>
-    </div>
-  );
-}
+export { ApprovalGateForm };
 
-export function ApprovalGateForm(props: {
+function PlanTaskTitle(props: {
   task: PlanCardTask;
-
-  embedded?: boolean;
-  onSubmit: (input: {
-    decision: "approve" | "reject" | "skip";
-    payload?: unknown;
-  }) => void | Promise<void>;
+  completed: Set<string>;
+  canInspectAttempts?: boolean;
+  attemptsOpen?: boolean;
+  onToggleAttempts?: () => void;
 }) {
-  const [comment, setComment] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const command = terminalCommandFromWait(props.task);
-  async function send(decision: "approve" | "reject", allowAlways = false) {
-    setSubmitting(true);
-    setError(null);
-    try {
-      await props.onSubmit({
-        decision,
-        payload: {
-          ...(comment.trim() ? { comment: comment.trim() } : {}),
-          ...(allowAlways ? { allowAlways: true } : {})
-        }
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-  return (
-    <div
-      className={
-        props.embedded
-          ? "space-y-2"
-          : "mt-2 space-y-2 rounded-md border border-border bg-background p-2"
-      }
-    >
-      <p className="text-xs text-muted-foreground">
-        {command
-          ? "This command needs network or credentials, so it cannot stay in the sandbox."
-          : "Approval required before this task runs."}
-      </p>
-      {command ? (
-        <pre className="overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-xs text-foreground">
-          {command}
-        </pre>
-      ) : null}
-      <label className="block text-xs text-muted-foreground">
-        Comment
-        <input
-          type="text"
-          className="mt-1 w-full rounded border border-border bg-background px-2 py-1 text-xs"
-          value={comment}
-          onChange={(e) => setComment(e.target.value)}
-        />
-      </label>
-      {error ? (
-        <p className="text-xs text-red-700 dark:text-red-400">{error}</p>
-      ) : null}
-      <ApprovalGateActions
-        command={command}
-        submitting={submitting}
-        onSend={(decision, allowAlways) => void send(decision, allowAlways)}
-      />
-    </div>
+  const { task, completed } = props;
+  const phase = deriveTaskPhase(
+    {
+      status: task.status,
+      dependencies: task.dependencies,
+      attemptCount: task.attemptCount
+    },
+    completed
   );
-}
-
-function PlanTaskTitle(props: { task: PlanCardTask }) {
-  const { task } = props;
   return (
     <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span className="font-medium text-foreground">{task.description}</span>
@@ -131,88 +44,145 @@ function PlanTaskTitle(props: { task: PlanCardTask }) {
           parallel
         </span>
       ) : null}
-      <span className={`text-xs ${statusClass(task.status)}`}>
-        {taskStatusLabel(task)}
+      {task.requiresApproval && task.status === "pending" ? (
+        <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1 text-[10px] text-amber-800 dark:text-amber-300">
+          Approval required
+        </span>
+      ) : null}
+      <span className={`text-xs ${statusClass(phase)}`}>
+        {taskStatusLabel(task, completed)}
       </span>
       {typeof task.attemptCount === "number" && task.attemptCount > 0 ? (
-        <span className="text-[10px] text-muted-foreground">
-          Attempt {task.attemptCount} of {MAX_TASK_ATTEMPTS}
-        </span>
+        props.canInspectAttempts && props.onToggleAttempts ? (
+          <button
+            type="button"
+            className="text-[10px] text-muted-foreground underline decoration-dotted hover:text-foreground"
+            aria-expanded={props.attemptsOpen}
+            onClick={props.onToggleAttempts}
+          >
+            Attempt {task.attemptCount} of {MAX_TASK_ATTEMPTS}
+          </button>
+        ) : (
+          <span className="text-[10px] text-muted-foreground">
+            Attempt {task.attemptCount} of {MAX_TASK_ATTEMPTS}
+          </span>
+        )
       ) : null}
     </div>
   );
 }
 
-function PlanTaskRow(props: {
+type HumanAnswerHandler = (input: {
+  taskId: string;
+  decision: "approve" | "reject" | "skip";
+  payload?: unknown;
+}) => void | Promise<void>;
+
+type PlanTaskRowProps = {
   task: PlanCardTask;
   index: number;
+  completed: Set<string>;
   sessionId?: string;
-  onHumanAnswer?: (input: {
-    taskId: string;
+  planId?: string;
+  planVersion?: number;
+  onHumanAnswer?: HumanAnswerHandler;
+};
+
+function PlanTaskDetails(props: {
+  task: PlanCardTask;
+  sessionId?: string;
+  submitAnswer?: (answer: {
     decision: "approve" | "reject" | "skip";
     payload?: unknown;
   }) => void | Promise<void>;
 }) {
-  const { task, index, sessionId, onHumanAnswer } = props;
+  const { task, sessionId, submitAnswer } = props;
   const isApprovalWait =
     task.status === "waiting" &&
     task.executor !== "human" &&
     (task.waitReason?.kind === "approval" || Boolean(task.requiresApproval));
   const isHumanWork = task.status === "waiting" && task.executor === "human";
   return (
+    <>
+      {task.rationale ? (
+        <p className="mt-0.5 text-xs text-muted-foreground">{task.rationale}</p>
+      ) : null}
+      {task.error ? (
+        <p className="mt-0.5 text-xs text-red-700 dark:text-red-400">
+          {task.error}
+        </p>
+      ) : null}
+      {sessionId &&
+      task.streamTurnId &&
+      (task.status === "running" || task.status === "waiting") ? (
+        <TaskLiveStream
+          sessionId={sessionId}
+          streamTurnId={task.streamTurnId}
+          active
+        />
+      ) : null}
+      {isApprovalWait && submitAnswer && !terminalCommandFromWait(task) ? (
+        <ApprovalGateForm task={task} onSubmit={submitAnswer} />
+      ) : null}
+      {isHumanWork && submitAnswer ? (
+        <HumanOutputForm task={task} onSubmit={submitAnswer} />
+      ) : null}
+    </>
+  );
+}
+
+function PlanTaskRow(props: PlanTaskRowProps) {
+  const {
+    task,
+    index,
+    completed,
+    sessionId,
+    planId,
+    planVersion,
+    onHumanAnswer
+  } = props;
+  const attemptState = useTaskAttempts({
+    sessionId,
+    planId,
+    taskId: task.id,
+    planVersion
+  });
+  const submitAnswer = onHumanAnswer
+    ? (answer: {
+        decision: "approve" | "reject" | "skip";
+        payload?: unknown;
+      }) =>
+        onHumanAnswer({
+          taskId: task.id,
+          decision: answer.decision,
+          ...(answer.payload !== undefined ? { payload: answer.payload } : {})
+        })
+    : undefined;
+  return (
     <li className="flex items-start gap-2" data-task-status={task.status}>
       <span className="mt-0.5 w-5 shrink-0 text-xs text-muted-foreground">
         {index + 1}.
       </span>
       <div className="min-w-0 flex-1">
-        <PlanTaskTitle task={task} />
-        {task.rationale ? (
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {task.rationale}
-          </p>
-        ) : null}
-        {task.error ? (
-          <p className="mt-0.5 text-xs text-red-700 dark:text-red-400">
-            {task.error}
-          </p>
-        ) : null}
-        {sessionId &&
-        task.streamTurnId &&
-        (task.status === "running" || task.status === "waiting") ? (
-          <TaskLiveStream
-            sessionId={sessionId}
-            streamTurnId={task.streamTurnId}
-            active
+        <PlanTaskTitle
+          task={task}
+          completed={completed}
+          canInspectAttempts={attemptState.canInspect}
+          attemptsOpen={attemptState.open}
+          onToggleAttempts={() => void attemptState.toggle()}
+        />
+        {attemptState.open ? (
+          <TaskAttemptsList
+            attempts={attemptState.attempts}
+            loading={attemptState.loading}
+            error={attemptState.error}
           />
         ) : null}
-        {isApprovalWait && onHumanAnswer && !terminalCommandFromWait(task) ? (
-          <ApprovalGateForm
-            task={task}
-            onSubmit={(answer) =>
-              onHumanAnswer({
-                taskId: task.id,
-                decision: answer.decision,
-                ...(answer.payload !== undefined
-                  ? { payload: answer.payload }
-                  : {})
-              })
-            }
-          />
-        ) : null}
-        {isHumanWork && onHumanAnswer ? (
-          <HumanOutputForm
-            task={task}
-            onSubmit={(answer) =>
-              onHumanAnswer({
-                taskId: task.id,
-                decision: answer.decision,
-                ...(answer.payload !== undefined
-                  ? { payload: answer.payload }
-                  : {})
-              })
-            }
-          />
-        ) : null}
+        <PlanTaskDetails
+          task={task}
+          sessionId={sessionId}
+          submitAnswer={submitAnswer}
+        />
       </div>
     </li>
   );
@@ -291,6 +261,7 @@ export function PlanCard(props: {
 }) {
   const { plan, sessionId, onForceSend, onBuild, onHumanAnswer } = props;
   const done = plan.tasks.filter((t) => t.status === "completed").length;
+  const completed = completedTaskIds(plan.tasks);
   const canBuild = plan.status === "planned" && Boolean(onBuild);
   return (
     <section
@@ -318,7 +289,10 @@ export function PlanCard(props: {
             key={task.id}
             task={task}
             index={index}
+            completed={completed}
             sessionId={sessionId}
+            planId={plan.id}
+            planVersion={plan.version}
             onHumanAnswer={onHumanAnswer}
           />
         ))}

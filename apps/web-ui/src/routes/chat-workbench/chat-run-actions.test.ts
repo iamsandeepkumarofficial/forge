@@ -4,6 +4,7 @@ import {
   extractRunAssistantText,
   groupTranscriptMessages,
   lastPersistedAssistantId,
+  priorUserMessageForRun,
   shouldShowRunActions
 } from "./chat-run-actions";
 
@@ -83,5 +84,19 @@ describe("extractRunAssistantText", () => {
         msg("a2", "assistant", "done")
       ])
     ).toBe("looking\n\ndone");
+  });
+});
+
+describe("priorUserMessageForRun", () => {
+  it("returns the user message immediately before a run", () => {
+    const groups = groupTranscriptMessages([
+      msg("u1", "user", "first"),
+      msg("a1", "assistant", "one"),
+      msg("u2", "user", "second"),
+      msg("a2", "assistant", "two")
+    ]);
+    expect(priorUserMessageForRun(groups, 1)?.id).toBe("u1");
+    expect(priorUserMessageForRun(groups, 3)?.id).toBe("u2");
+    expect(priorUserMessageForRun(groups, 0)).toBeNull();
   });
 });

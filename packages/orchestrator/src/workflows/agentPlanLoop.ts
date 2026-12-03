@@ -1,8 +1,10 @@
-import { condition } from "@temporalio/workflow";
+import { condition, isCancellation } from "@temporalio/workflow";
 import {
   MAX_REPLAN_COUNT,
   accrueWorkingMs,
-  isTerminalFailureKind
+  canTransitionTask,
+  isReplanEligibleFailure,
+  transitionTask
 } from "@forge/core";
 import type * as activities from "../activities/index.js";
 import { type TaskState } from "./agentWorkflowModel.js";
@@ -28,7 +30,8 @@ import { launchReadyTasks } from "./agentPlanDispatch.js";
 import {
   expireTimedOutWaits,
   maybeApplyAnswer,
-  replanFromFailures
+  replanFromFailures,
+  waitTimeoutMs
 } from "./agentPlanWaits.js";
 import { scheduleReadyTasks } from "./planScheduler.js";
 import type { InteractiveAgentArgs } from "./chatTurnHelpers.js";
@@ -37,6 +40,7 @@ import {
   createDefaultExecutorRegistry,
   type ClassifyTerminalFn
 } from "./executors/index.js";
+import { runNonCancellable } from "./workflowCancel.js";
 
 export type { PlanRunContext, InFlight } from "./agentPlanTypes.js";
 
@@ -56,6 +60,10 @@ export function createPlanRunContext(opts: {
   forceChildIsolation?: boolean;
   registry?: PlanRunContext["registry"];
 }): PlanRunContext {
+  let triggerCancel: () => void = () => undefined;
+  const cancelPromise = new Promise<void>((resolve) => {
+    triggerCancel = resolve;
+  });
   const ctx: PlanRunContext = {
     args: opts.args,
     workflowId: opts.workflowId,
@@ -76,6 +84,8 @@ export function createPlanRunContext(opts: {
     pendingAnswer: null,
     buildRequested: false,
     cancelRequested: false,
+    cancelPromise,
+    triggerCancel,
     lastTick: Date.now(),
     rounds: 0,
     toolCallCount: 0,
@@ -164,14 +174,17 @@ async function maybeHandleFailed(
   const retryable = retryableFailedTasks(buckets.failed);
   if (retryable.length > 0) {
     for (const t of retryable) {
-      t.status = "pending";
+      transitionTask(t, "retry");
       t.error = undefined;
       t.failureKind = null;
     }
     return "continue";
   }
-  const replanEligible = buckets.failed.every(
-    (t) => !isTerminalFailureKind(t.failureKind)
+  const replanEligible = buckets.failed.every((t) =>
+    isReplanEligibleFailure({
+      failureKind: t.failureKind,
+      attemptCount: t.attemptCount
+    })
   );
   if (replanEligible && ctx.replanCount < MAX_REPLAN_COUNT) {
     await replanFromFailures({ ctx, buckets });
@@ -280,17 +293,23 @@ async function finishTick(
   return "race";
 }
 
+export function requestPlanCancel(ctx: PlanRunContext): void {
+  ctx.cancelRequested = true;
+  for (const entry of ctx.inFlight.values()) {
+    entry.cancel?.();
+  }
+  ctx.triggerCancel();
+}
+
 async function persistCancelledTasks(ctx: PlanRunContext): Promise<void> {
+  const finishedAt = new Date().toISOString();
   for (const t of ctx.tasks) {
-    if (
-      t.status !== "waiting" &&
-      t.status !== "pending" &&
-      t.status !== "running"
-    ) {
+    if (!canTransitionTask(t.status, "cancel")) {
       continue;
     }
-    t.status = "cancelled";
+    transitionTask(t, "cancel");
     t.waitReason = null;
+    t.waitingSinceMs = undefined;
     if (ctx.short.closeTaskAttempt && t.attemptCount > 0) {
       await ctx.short.closeTaskAttempt({
         planId: ctx.planId,
@@ -298,8 +317,9 @@ async function persistCancelledTasks(ctx: PlanRunContext): Promise<void> {
         taskId: t.id,
         attempt: t.attemptCount,
         status: "cancelled",
-        finishedAt: new Date().toISOString()
+        finishedAt
       });
+      t.attemptInProgress = false;
     }
     await ctx.short.persistTask({
       planId: ctx.planId,
@@ -308,46 +328,72 @@ async function persistCancelledTasks(ctx: PlanRunContext): Promise<void> {
       patch: {
         status: "cancelled",
         waitReason: null,
-        finishedAt: new Date().toISOString()
+        finishedAt
       }
     });
+    if (ctx.short.publishTaskUpdated) {
+      await ctx.short.publishTaskUpdated({
+        turnId: ctx.args.turnId,
+        task: {
+          id: t.id,
+          status: "cancelled",
+          waitReason: null
+        }
+      });
+    }
   }
 }
 
 export async function runPlanExecutionLoop(ctx: PlanRunContext): Promise<void> {
-  while (!ctx.cancelRequested) {
-    const action = await tickOnce(ctx);
-    if (action === "break") {
-      break;
+  try {
+    while (!ctx.cancelRequested) {
+      const action = await tickOnce(ctx);
+      if (action === "break") {
+        break;
+      }
+      if (action === "continue") {
+        continue;
+      }
+      const winner = await Promise.race([
+        ...[...ctx.inFlight.values()].map((entry) =>
+          entry.resultPromise.then((finished) => ({
+            kind: "finished" as const,
+            finished
+          }))
+        ),
+        ctx.cancelPromise.then(() => ({ kind: "cancelled" as const }))
+      ]);
+      if (winner.kind === "cancelled" || ctx.cancelRequested) {
+        break;
+      }
+      const { finished } = winner;
+      ctx.inFlight.delete(finished.taskId);
+      await applyExecutionResult({
+        ctx,
+        taskId: finished.taskId,
+        result: finished.result,
+        worktreePath: finished.worktreePath
+      });
+      if (ctx.cancelRequested) {
+        break;
+      }
+      await publishRunningSnapshot(ctx);
     }
-    if (action === "continue") {
-      continue;
+  } catch (err) {
+    if (isCancellation(err)) {
+      requestPlanCancel(ctx);
+    } else {
+      throw err;
     }
-    const finished = await Promise.race(
-      [...ctx.inFlight.values()].map((entry) => entry.resultPromise)
-    );
-    ctx.inFlight.delete(finished.taskId);
-    await applyExecutionResult({
-      ctx,
-      taskId: finished.taskId,
-      result: finished.result,
-      worktreePath: finished.worktreePath
-    });
-    await publishRunningSnapshot(ctx);
   }
   if (ctx.cancelRequested) {
     ctx.planStatus = "cancelled";
-
-    const draining = [...ctx.inFlight.values()].map((entry) =>
-      entry.resultPromise.then(
-        () => undefined,
-        () => undefined
-      )
-    );
-    ctx.inFlight.clear();
-    if (draining.length > 0) {
-      await Promise.all(draining);
+    for (const entry of ctx.inFlight.values()) {
+      entry.cancel?.();
     }
-    await persistCancelledTasks(ctx);
+    ctx.inFlight.clear();
+    await runNonCancellable(async () => {
+      await persistCancelledTasks(ctx);
+    });
   }
 }

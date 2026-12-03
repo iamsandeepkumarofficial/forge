@@ -1,9 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import {
-  readAttachmentsAsText,
-  runChatSend,
-  applyStreamToolEvent
-} from "./chat-pane-send";
+import { runChatSend, applyStreamToolEvent } from "./chat-pane-send";
+import { readFilesAsAttachments } from "./chat-attachments";
 
 vi.mock("../../lib/chat-agent.js", () => ({
   startChatTurn: vi.fn(),
@@ -22,14 +19,13 @@ describe("chat-pane-send", () => {
     vi.clearAllMocks();
   });
 
-  it("readAttachmentsAsText embeds file contents", async () => {
+  it("readFilesAsAttachments keeps pasted content as named text", async () => {
     const file = {
       name: "note.txt",
       text: async () => "hello"
     } as File;
-    const text = await readAttachmentsAsText([file]);
-    expect(text).toContain("Attached file: note.txt");
-    expect(text).toContain("hello");
+    const attachments = await readFilesAsAttachments([file]);
+    expect(attachments).toEqual([{ name: "note.txt", text: "hello" }]);
   });
 
   it("runChatSend starts a turn and merges messages", async () => {

@@ -128,6 +128,7 @@ export async function startChatTurn(
   sessionId: string,
   input: {
     text: string;
+    attachments?: Array<{ name: string; text: string }>;
     provider: LlmProvider;
     model?: string;
     mode: ChatMode;
@@ -145,7 +146,19 @@ export async function startChatTurn(
     {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify(input)
+      body: JSON.stringify({
+        text: input.text,
+        ...(input.attachments?.length
+          ? { attachments: input.attachments }
+          : {}),
+        provider: input.provider,
+        ...(input.model ? { model: input.model } : {}),
+        mode: input.mode,
+        ...(input.reasoningEffort
+          ? { reasoningEffort: input.reasoningEffort }
+          : {}),
+        ...(input.forceSend ? { forceSend: true } : {})
+      })
     }
   );
   const body = (await res.json()) as {
@@ -257,6 +270,8 @@ export async function answerChatTurn(input: {
     throw new Error(body.error || `answer failed: ${res.status}`);
   }
 }
+
+export { listTaskAttempts, type TaskAttemptRecord } from "./task-attempts.js";
 
 export async function deleteSessionMessagesFrom(
   sessionId: string,

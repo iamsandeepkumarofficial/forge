@@ -15,6 +15,7 @@ import {
 } from "./agentPlanPersist.js";
 import type { PlanRunContext } from "./agentPlanLoop.js";
 import { short } from "./interactiveAgentActs.js";
+import { runNonCancellable } from "./workflowCancel.js";
 
 export async function persistPublishedPlan(ctx: PlanRunContext): Promise<void> {
   const persisted = await short.persistPlan({
@@ -97,21 +98,27 @@ export async function finalizePlanTurn(
   ctx: PlanRunContext,
   toolNameSet: Set<string>
 ): Promise<InteractiveChatTurnResult> {
-  ctx.workingMs = accrueWorkingMs({
-    previousWorkingMs: ctx.workingMs,
-    elapsedMs: Date.now() - ctx.lastTick,
-    workInFlight: false
-  });
-  const snapshot = await persistCtxPlan({ ctx, status: ctx.planStatus });
-  await short.publishPlanStatus({
-    turnId: ctx.args.turnId,
-    status: ctx.planStatus
-  });
-  await short.publishPlanSnapshot({
-    turnId: ctx.args.turnId,
-    snapshot
-  });
-  return finishPlanTurn(ctx, toolNameSet);
+  const finish = async () => {
+    ctx.workingMs = accrueWorkingMs({
+      previousWorkingMs: ctx.workingMs,
+      elapsedMs: Date.now() - ctx.lastTick,
+      workInFlight: false
+    });
+    const snapshot = await persistCtxPlan({ ctx, status: ctx.planStatus });
+    await short.publishPlanStatus({
+      turnId: ctx.args.turnId,
+      status: ctx.planStatus
+    });
+    await short.publishPlanSnapshot({
+      turnId: ctx.args.turnId,
+      snapshot
+    });
+    return finishPlanTurn(ctx, toolNameSet);
+  };
+  if (ctx.planStatus === "cancelled") {
+    return runNonCancellable(finish);
+  }
+  return finish();
 }
 
 export async function finishPlanTurn(

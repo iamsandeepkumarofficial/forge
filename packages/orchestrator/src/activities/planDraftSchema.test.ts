@@ -182,6 +182,30 @@ describe("planDraftSchema", () => {
     });
     assert.equal(parsed.success, false);
   });
+
+  it("requires requiresApproval in the emitted JSON schema and preserves true", () => {
+    const parsed = planDraftSchema.parse({
+      goal: "Deploy",
+      tasks: [
+        {
+          id: "deploy",
+          description: "Deploy to prod",
+          executor: "agent",
+          dependencies: [],
+          idempotent: false,
+          requiresApproval: true,
+          inputSchema: schema,
+          outputSchema: schema
+        }
+      ]
+    });
+    assert.equal(parsed.tasks[0]?.requiresApproval, true);
+    const validated = validatePlanDraft(parsed);
+    assert.equal(validated.ok, true);
+    if (validated.ok) {
+      assert.equal(validated.plan.tasks[0]?.requiresApproval, true);
+    }
+  });
 });
 
 describe("formatPlannerChatExcerpt", () => {

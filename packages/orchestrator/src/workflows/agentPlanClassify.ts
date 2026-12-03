@@ -1,4 +1,5 @@
 import {
+  deriveTaskPhase,
   isTerminalFailureKind,
   shouldRetryTask,
   type TaskStatus
@@ -13,14 +14,28 @@ export type TaskBuckets = {
 };
 
 export function collectTaskBuckets(tasks: TaskState[]): TaskBuckets {
-  return {
-    completed: new Set(
-      tasks.filter((t) => t.status === "completed").map((t) => t.id)
-    ),
-    failed: tasks.filter((t) => t.status === "failed"),
-    waiting: tasks.filter((t) => t.status === "waiting"),
-    pending: tasks.filter((t) => t.status === "pending")
-  };
+  const completed = new Set(
+    tasks.filter((t) => t.status === "completed").map((t) => t.id)
+  );
+  const failed: TaskState[] = [];
+  const waiting: TaskState[] = [];
+  const pending: TaskState[] = [];
+  for (const t of tasks) {
+    const phase = deriveTaskPhase(t, completed);
+    if (phase === "completed") continue;
+    if (phase === "failed") {
+      failed.push(t);
+      continue;
+    }
+    if (phase === "waiting") {
+      waiting.push(t);
+      continue;
+    }
+    if (phase === "blocked" || phase === "ready" || phase === "retry") {
+      pending.push(t);
+    }
+  }
+  return { completed, failed, waiting, pending };
 }
 
 export function applyAnswerToTasks(opts: {

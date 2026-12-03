@@ -1,3 +1,5 @@
+import { deriveTaskPhase, type TaskPhase } from "@forge/core";
+
 export const MAX_TASK_ATTEMPTS = 3;
 const PLAN_SLUG_MAX_CHARS = 48;
 
@@ -30,6 +32,7 @@ export type PlanCardTask = {
   error?: string;
   failureKind?: string;
   attemptCount?: number;
+  retryCount?: number;
   requiresApproval?: boolean;
   executor?: string;
   rationale?: string;
@@ -69,7 +72,24 @@ const STATUS_LABEL: Record<PlanCardTaskStatus, string> = {
   cancelled: "Cancelled"
 };
 
-export function taskStatusLabel(task: PlanCardTask): string {
+const PHASE_LABEL: Partial<Record<TaskPhase, string>> = {
+  ready: "Ready",
+  retry: "Retry",
+  blocked: "Pending"
+};
+
+export function completedTaskIds(
+  tasks: Array<{ id: string; status: string }>
+): Set<string> {
+  return new Set(
+    tasks.filter((t) => t.status === "completed").map((t) => t.id)
+  );
+}
+
+export function taskStatusLabel(
+  task: PlanCardTask,
+  completed?: Set<string>
+): string {
   if (task.status === "failed" && task.failureKind === "rejected") {
     return "Rejected";
   }
@@ -85,15 +105,37 @@ export function taskStatusLabel(task: PlanCardTask): string {
   if (task.status === "failed" && task.failureKind === "cancelled") {
     return "Cancelled";
   }
+  if (task.status === "waiting") {
+    if (task.executor === "human") return "Waiting for human";
+    if (task.waitReason?.kind === "ask_user") return "Waiting for input";
+    if (task.waitReason?.kind === "approval" || task.requiresApproval) {
+      return "Waiting for approval";
+    }
+    return STATUS_LABEL.waiting;
+  }
+  if (task.status === "pending" && completed) {
+    const phase = deriveTaskPhase(
+      {
+        status: task.status,
+        dependencies: task.dependencies,
+        attemptCount: task.attemptCount
+      },
+      completed
+    );
+    return PHASE_LABEL[phase] ?? STATUS_LABEL.pending;
+  }
   return STATUS_LABEL[task.status] ?? task.status;
 }
 
-export function statusClass(status: PlanCardTaskStatus): string {
+export function statusClass(status: PlanCardTaskStatus | TaskPhase): string {
   switch (status) {
     case "completed":
       return "text-emerald-700 dark:text-emerald-400";
     case "running":
+    case "ready":
       return "text-sky-700 dark:text-sky-400";
+    case "retry":
+      return "text-amber-700 dark:text-amber-400";
     case "failed":
       return "text-red-700 dark:text-red-400";
     case "waiting":
@@ -137,6 +179,9 @@ function taskFromSnapshotRow(
       : {}),
     ...(typeof row.attemptCount === "number"
       ? { attemptCount: row.attemptCount }
+      : {}),
+    ...(typeof row.retryCount === "number"
+      ? { retryCount: row.retryCount }
       : {}),
     ...(typeof row.requiresApproval === "boolean"
       ? { requiresApproval: row.requiresApproval }

@@ -6,7 +6,7 @@ type Controllers = ReturnType<
   typeof import("./chat-pane.js").useChatPaneControllers
 >;
 
-export function ChatPaneSurface(options: {
+type ChatPaneSurfaceOptions = {
   props: ChatPaneProps;
   c: Controllers;
   plan: PlanCardModel | null;
@@ -15,8 +15,29 @@ export function ChatPaneSurface(options: {
   onSubmitTerminalApproval?: ReturnType<
     typeof import("./chat-pane.js").submitTerminalApproval
   >;
-}) {
+};
+
+function buildChatPaneWaitProps(options: ChatPaneSurfaceOptions) {
+  const { c, answerTurnId } = options;
+  return {
+    pendingAskUser: answerTurnId ? c.askUser.pending : null,
+    pendingAskUsers: answerTurnId ? c.askUser.pendingAll : [],
+    pendingApprovals: answerTurnId ? c.approvals.pendingAll : [],
+    onSubmitAskUser: answerTurnId
+      ? (input: Parameters<Controllers["handleSubmitAskUser"]>[0]) =>
+          c.handleSubmitAskUser(input, answerTurnId)
+      : undefined,
+    pendingModeSwitch: c.showAskUser
+      ? null
+      : (c.modeSwitch.pending?.target ?? null)
+  };
+}
+
+export function ChatPaneSurface(options: ChatPaneSurfaceOptions) {
   const { props, c, plan, onBuildPlan, onSubmitTerminalApproval } = options;
+  const s = c.session;
+  const m = c.model;
+  const w = buildChatPaneWaitProps(options);
   return (
     <ChatPaneView
       sessionId={props.sessionId}
@@ -24,56 +45,53 @@ export function ChatPaneSurface(options: {
       chatId={props.chatId}
       sessionKind={props.sessionKind}
       branchName={props.branchName}
-      scrollerRef={c.session.scrollerRef}
-      stickToBottomRef={c.session.stickToBottomRef}
-      messages={c.session.messages}
-      isStreaming={c.session.isStreaming}
-      streamingText={c.session.streamingText}
-      streamingReasoning={c.session.streamingReasoning}
-      liveToolParts={c.session.liveToolParts}
-      committedSteps={c.session.committedSteps}
-      historyLoaded={c.session.historyLoaded}
-      status={c.session.status}
-      error={c.session.error}
-      clearError={c.session.clearError}
+      scrollerRef={s.scrollerRef}
+      stickToBottomRef={s.stickToBottomRef}
+      messages={s.messages}
+      isStreaming={s.isStreaming}
+      streamingText={s.streamingText}
+      streamingReasoning={s.streamingReasoning}
+      liveToolParts={s.liveToolParts}
+      committedSteps={s.committedSteps}
+      historyLoaded={s.historyLoaded}
+      status={s.status}
+      error={s.error}
+      clearError={s.clearError}
       plan={plan}
       onOpenPlan={props.onOpenPlan}
       onBuildPlan={onBuildPlan}
-      input={c.session.input}
-      setInput={c.session.setInput}
-      onSend={() => void c.session.handleSend()}
-      onStop={() => void c.session.handleStop()}
-      canSend={c.session.canSend}
-      canQueue={c.session.canQueue}
-      agentMode={c.model.agentMode}
-      onAgentModeChange={c.model.setAgentMode}
-      pendingAskUser={c.askUser.pending}
-      pendingAskUsers={c.askUser.pendingAll}
-      onSubmitAskUser={c.handleSubmitAskUser}
+      input={s.input}
+      setInput={s.setInput}
+      onSend={() => void s.handleSend()}
+      onStop={() => void s.handleStop()}
+      canSend={s.canSend}
+      canQueue={s.canQueue}
+      agentMode={m.agentMode}
+      onAgentModeChange={m.setAgentMode}
+      pendingAskUser={w.pendingAskUser}
+      pendingAskUsers={w.pendingAskUsers}
+      pendingApprovals={w.pendingApprovals}
+      onSubmitAskUser={w.onSubmitAskUser}
       askUserSubmitting={c.askUserSubmitting}
       onSubmitTerminalApproval={onSubmitTerminalApproval}
-      pendingModeSwitch={
-        c.showAskUser ? null : (c.modeSwitch.pending?.target ?? null)
-      }
+      pendingModeSwitch={w.pendingModeSwitch}
       modeSwitchRemainingSeconds={c.modeSwitch.remainingSeconds}
       onConfirmModeSwitch={c.modeSwitch.onConfirmModeSwitch}
       onDismissModeSwitch={c.modeSwitch.onDismissModeSwitch}
-      provider={c.model.provider}
-      model={c.model.activeModel}
-      autoModel={c.model.autoModel}
-      onAutoModelChange={c.model.setAutoModel}
-      modelsByProvider={c.model.modelsByProvider}
-      modelsLoading={c.model.modelsLoading}
-      onModelSelect={c.model.onModelSelect}
+      provider={m.provider}
+      model={m.activeModel}
+      autoModel={m.autoModel}
+      onAutoModelChange={m.setAutoModel}
+      modelsByProvider={m.modelsByProvider}
+      modelsLoading={m.modelsLoading}
+      onModelSelect={m.onModelSelect}
       conversationTokens={c.conversationTokens}
-      maxContextTokens={c.model.contextWindow}
-      maxOutputTokens={c.model.maxOutputTokens}
-      attachments={c.session.attachments}
-      onAttachFiles={(files) =>
-        c.session.setAttachments((prev) => [...prev, ...files])
-      }
+      maxContextTokens={m.contextWindow}
+      maxOutputTokens={m.maxOutputTokens}
+      attachments={s.attachments}
+      onAttachFiles={(files) => s.setAttachments((prev) => [...prev, ...files])}
       onRemoveAttachment={(index) =>
-        c.session.setAttachments((prev) => prev.filter((_, i) => i !== index))
+        s.setAttachments((prev) => prev.filter((_, i) => i !== index))
       }
       onOpenFile={props.onOpenFile}
       onOpenHelp={props.onOpenHelp}

@@ -65,10 +65,31 @@ export function extractMessageText(message: UiChatMessage): string {
     .join("");
 }
 
+export function extractMessageReasoning(message: UiChatMessage): string {
+  return message.parts
+    .filter(
+      (p): p is { type: string; text: string } =>
+        p.type === "reasoning" && typeof p.text === "string"
+    )
+    .map((p) => p.text)
+    .join("");
+}
+
 export function extractRunAssistantText(messages: UiChatMessage[]): string {
   return messages
     .filter((message) => message.role === "assistant")
     .map((message) => extractMessageText(message).trim())
     .filter(Boolean)
     .join("\n\n");
+}
+
+export function priorUserMessageForRun(
+  groups: TranscriptGroup[],
+  runIndex: number
+): UiChatMessage | null {
+  for (let i = runIndex - 1; i >= 0; i -= 1) {
+    const group = groups[i];
+    if (group?.kind === "user") return group.message;
+  }
+  return null;
 }

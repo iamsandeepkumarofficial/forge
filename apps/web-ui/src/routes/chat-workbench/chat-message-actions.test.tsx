@@ -3,10 +3,28 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AssistantMessageActions } from "./chat-message-actions";
 
 describe("AssistantMessageActions", () => {
-  it("renders copy and branch", () => {
+  it("renders copy, retry, and branch", async () => {
     const onBranch = vi.fn();
-    render(<AssistantMessageActions text="hello" onBranch={onBranch} />);
+    const onRetry = vi.fn();
+    render(
+      <AssistantMessageActions
+        text="hello"
+        onRetry={onRetry}
+        onBranch={onBranch}
+      />
+    );
     expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Branch chat"
+          }) as HTMLButtonElement
+        ).disabled
+      ).toBe(false);
+    });
     fireEvent.click(screen.getByRole("button", { name: "Branch chat" }));
     expect(onBranch).toHaveBeenCalled();
   });

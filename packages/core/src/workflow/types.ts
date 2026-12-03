@@ -119,6 +119,7 @@ export type WorkflowPlanDraft = {
 
 export type QueuedFollowUp = {
   text: string;
+  attachments?: Array<{ name: string; text: string }>;
   mode?: string;
   provider?: string;
   model?: string;
@@ -139,6 +140,7 @@ export type WorkflowTaskSnapshot = {
   idempotent: boolean;
   requiresApproval: boolean;
   attemptCount: number;
+  retryCount?: number;
   waitReason: TaskWaitReason | null;
   error?: string | null;
   failureKind?: TaskFailureKind | null;

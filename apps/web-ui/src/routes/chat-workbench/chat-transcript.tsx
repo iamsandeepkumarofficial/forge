@@ -7,16 +7,19 @@ import {
 import { chatTurnActivity, liveToolName } from "./chat-turn-activity.js";
 import {
   AssistantMessageActions,
-  RevertChatDialog
+  TranscriptAlerts
 } from "./chat-message-actions.js";
+import { extractMessageAttachments } from "./chat-attachments.js";
 import { AssistantTurn, UserTurn } from "./chat-message-turns.js";
 import { EmptyChat, TurnActivity } from "./chat-empty-state.js";
 import {
+  extractMessageReasoning,
   extractMessageText,
   extractRunAssistantText,
   groupTranscriptMessages,
   isPersistedMessageId,
   lastPersistedAssistantId,
+  priorUserMessageForRun,
   shouldShowRunActions
 } from "./chat-run-actions.js";
 import {
@@ -26,16 +29,6 @@ import {
 } from "./committed-turn-step.js";
 
 export { CHAT_STARTERS } from "./chat-empty-state.js";
-
-function extractMessageReasoning(message: UiChatMessage): string {
-  return message.parts
-    .filter(
-      (p): p is { type: string; text: string } =>
-        p.type === "reasoning" && typeof p.text === "string"
-    )
-    .map((p) => p.text)
-    .join("");
-}
 
 function toolPartsOf(message: UiChatMessage): ToolPart[] {
   return toolPartsFromUnknown(message.parts);
@@ -96,6 +89,7 @@ function TranscriptUser(options: {
   return (
     <UserTurn
       text={extractMessageText(m)}
+      attachments={extractMessageAttachments(m)}
       editing={options.editing}
       showUndo={options.showUndo}
       onUndo={options.onUndo}
@@ -111,6 +105,7 @@ function TranscriptRun(options: {
   lastAssistantId: string | null;
   copyText: string;
   onOpenFile?: (path: string) => void;
+  onRetry?: () => void;
   onBranchAssistant?: TranscriptBodyOptions["onBranchAssistant"];
 }) {
   const { lastAssistantId, copyText } = options;
@@ -128,6 +123,7 @@ function TranscriptRun(options: {
       {options.showActions ? (
         <AssistantMessageActions
           text={copyText}
+          onRetry={options.onRetry}
           onBranch={
             options.onBranchAssistant && lastAssistantId
               ? () =>
@@ -181,16 +177,33 @@ function TranscriptGroups(options: {
           );
         }
         const lastAssistantId = lastPersistedAssistantId(group.messages);
+        const isLastRun = index === lastIndex;
+        const priorUser = priorUserMessageForRun(groups, index);
+        const canRetry =
+          isLastRun &&
+          options.actionsEnabled &&
+          Boolean(options.onRevertUserMessage) &&
+          priorUser != null &&
+          isPersistedMessageId(priorUser.id);
         return (
           <TranscriptRun
             key={lastAssistantId ?? group.messages[0]?.id ?? `run-${index}`}
             messages={group.messages}
             lastAssistantId={lastAssistantId}
             copyText={extractRunAssistantText(group.messages)}
+            onRetry={
+              canRetry && priorUser
+                ? () =>
+                    options.onRevertUserMessage?.({
+                      messageId: priorUser.id,
+                      text: extractMessageText(priorUser)
+                    })
+                : undefined
+            }
             showActions={
               Boolean(lastAssistantId) &&
               shouldShowRunActions({
-                isLastRun: index === lastIndex,
+                isLastRun,
                 isStreaming: options.isStreaming,
                 waiting: options.waiting
               })
@@ -275,33 +288,6 @@ function liveTranscriptView(options: TranscriptBodyOptions): {
   };
 }
 
-function TranscriptAlerts(options: {
-  error: Error | null;
-  clearError: () => void;
-  pendingRevert: { messageId: string; text: string } | null;
-  onCancelRevert: () => void;
-  onConfirmRevert: () => void;
-}) {
-  return (
-    <>
-      {options.error ? (
-        <div className="flex items-center gap-2 text-xs text-destructive">
-          <span>{options.error.message}</span>
-          <button onClick={() => options.clearError()} className="underline">
-            dismiss
-          </button>
-        </div>
-      ) : null}
-      {options.pendingRevert ? (
-        <RevertChatDialog
-          onCancel={options.onCancelRevert}
-          onRevert={options.onConfirmRevert}
-        />
-      ) : null}
-    </>
-  );
-}
-
 function TranscriptSlice(props: {
   groups: {
     actionsEnabled: boolean;
@@ -316,16 +302,16 @@ function TranscriptSlice(props: {
   isStreaming: boolean;
   waiting?: boolean;
 }) {
-  const groups = props.groups;
+  const g = props.groups;
   return (
     <TranscriptGroups
-      actionsEnabled={groups.actionsEnabled}
-      editingId={groups.editingId}
-      onOpenFile={groups.onOpenFile}
-      onBranchAssistant={groups.onBranchAssistant}
-      onRevertUserMessage={groups.onRevertUserMessage}
-      setEditingId={groups.setEditingId}
-      setPendingRevert={groups.setPendingRevert}
+      actionsEnabled={g.actionsEnabled}
+      editingId={g.editingId}
+      onOpenFile={g.onOpenFile}
+      onBranchAssistant={g.onBranchAssistant}
+      onRevertUserMessage={g.onRevertUserMessage}
+      setEditingId={g.setEditingId}
+      setPendingRevert={g.setPendingRevert}
       messages={props.messages}
       isStreaming={props.isStreaming}
       waiting={props.waiting}

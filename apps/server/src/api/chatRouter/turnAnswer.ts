@@ -27,8 +27,8 @@ export async function handleTurnAnswer(options: {
       ? body.decision
       : undefined;
   const hasPayload = body !== undefined && "payload" in body;
-  if (!text && !hasPayload) {
-    res.status(N_400).json({ error: "text or payload required" });
+  if (!text && !hasPayload && !decision) {
+    res.status(N_400).json({ error: "text, payload, or decision required" });
     return;
   }
   try {

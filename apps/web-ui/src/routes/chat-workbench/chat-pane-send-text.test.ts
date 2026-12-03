@@ -7,12 +7,22 @@ import { runChatSend } from "./chat-pane-send.js";
 import { deleteSessionMessagesFrom } from "../../lib/chat-agent.js";
 
 vi.mock("./chat-pane-send.js", () => ({
-  readAttachmentsAsText: vi.fn(async () => ""),
   runChatSend: vi.fn(async () => []),
   applyStreamToolEvent: vi.fn(({ prev }) => prev)
 }));
+vi.mock("./chat-attachments.js", () => ({
+  readFilesAsAttachments: vi.fn(async () => []),
+  userPartsForSend: vi.fn(({ text }: { text: string }) => [
+    { type: "text", text }
+  ])
+}));
 vi.mock("../../lib/chat-agent.js", () => ({
-  deleteSessionMessagesFrom: vi.fn(async () => undefined)
+  deleteSessionMessagesFrom: vi.fn(async () => undefined),
+  startChatTurn: vi.fn(async () => ({
+    turnId: "t1",
+    workflowId: "w1",
+    streamUrl: "/s"
+  }))
 }));
 
 function baseOpts(

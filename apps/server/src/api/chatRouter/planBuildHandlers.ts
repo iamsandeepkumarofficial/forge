@@ -45,6 +45,7 @@ async function launchPlanBuild(options: {
   if (
     plan.status !== "planned" &&
     plan.status !== "running" &&
+    plan.status !== "waiting" &&
     plan.status !== "failed"
   ) {
     throw Object.assign(new Error(`plan is ${plan.status}, expected planned`), {

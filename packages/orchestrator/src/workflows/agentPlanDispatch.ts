@@ -1,3 +1,4 @@
+import { transitionTask } from "@forge/core";
 import type { PlanRunContext } from "./agentPlanTypes.js";
 import type { TaskState } from "./agentWorkflowModel.js";
 import { isResumableExecutor, type TaskExecutor } from "./executors/index.js";
@@ -20,6 +21,7 @@ import {
   executionContextFor,
   trackInFlight
 } from "./agentPlanLaunch.js";
+import { createCancellableTaskScope } from "./workflowCancel.js";
 
 export async function launchReadyTasks(opts: {
   ctx: PlanRunContext;
@@ -118,7 +120,8 @@ async function startPreparedTask(opts: {
       ctx,
       taskId: task.id,
       result,
-      worktreePath: null
+      worktreePath: null,
+      waitEvent: "parkHuman"
     });
     return;
   }
@@ -133,16 +136,19 @@ async function startPreparedTask(opts: {
           payload: { description: task.description, taskId: task.id }
         }
       },
-      worktreePath: null
+      worktreePath: null,
+      waitEvent: "parkApproval"
     });
     return;
   }
   await markTaskRunning({ ctx, task, attemptInput: launchInput });
-  const resultPromise = executor.execute({ task, context });
+  const scope = createCancellableTaskScope();
+  const resultPromise = scope.run(() => executor.execute({ task, context }));
   trackInFlight({
     ctx,
     task,
     worktreePath: null,
+    cancel: scope.cancel,
     resultPromise: resultPromise.then((result) => {
       const entry = ctx.inFlight.get(task.id);
       const path = task.worktreePath ?? null;
@@ -260,8 +266,9 @@ async function requeuePending(
   ctx: PlanRunContext,
   task: TaskState
 ): Promise<void> {
-  task.status = "pending";
+  transitionTask(task, "requeue");
   task.waitReason = null;
+  task.waitingSinceMs = undefined;
   task.error = undefined;
   await ctx.short.persistTask({
     planId: ctx.planId,

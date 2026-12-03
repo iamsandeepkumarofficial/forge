@@ -22,6 +22,7 @@ import {
   handleBranchSessionMessages,
   handleGetRunningTurn,
   handleGetCurrentPlan,
+  handleListTaskAttempts,
   handleStartChat,
   handleStreamTurn,
   handleCancelTurn,
@@ -59,6 +60,13 @@ export function createChatRouter(): Router {
   router.get("/sessions/:sessionId/plans/current", pocAuth, (req, res) => {
     return handleGetCurrentPlan({ req, res, features });
   });
+  router.get(
+    "/sessions/:sessionId/plans/:planId/tasks/:taskId/attempts",
+    pocAuth,
+    (req, res) => {
+      return handleListTaskAttempts({ req, res, features });
+    }
+  );
   router.post("/sessions/:sessionId/plans/build", pocAuth, (req, res) => {
     return handleBuildCurrentPlan({ req, res, features, turns });
   });

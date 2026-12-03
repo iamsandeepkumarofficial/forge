@@ -57,3 +57,7 @@ export function isReplanEligibleFailure(opts: {
   const max = opts.maxAttempts ?? MAX_TASK_ATTEMPTS;
   return opts.failureKind === "exhausted" || opts.attemptCount >= max;
 }
+
+export function taskRetryCount(attemptCount: number): number {
+  return Math.max(0, attemptCount - 1);
+}

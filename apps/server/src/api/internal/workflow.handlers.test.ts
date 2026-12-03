@@ -21,9 +21,13 @@ function mockRes() {
 
 describe("workflow.handlers", () => {
   let handleCreateOrUpdatePlan: typeof import("./workflow.handlers.js").handleCreateOrUpdatePlan;
+  let handlePatchPlanTask: typeof import("./workflow.handlers.js").handlePatchPlanTask;
   let handleCountRunningAgentTasks: typeof import("./workflowTaskHandlers.js").handleCountRunningAgentTasks;
+  let handlePatchTaskAttempt: typeof import("./workflowTaskHandlers.js").handlePatchTaskAttempt;
   let created: Record<string, unknown> = { id: "p1", goal: "g" };
   let runningCount = 0;
+  let tasks: Array<Record<string, unknown>> = [];
+  let attempts: Array<Record<string, unknown>> = [];
 
   before(async () => {
     mock.module("../../catalog/workflowPlanRepository.js", {
@@ -42,12 +46,18 @@ describe("workflow.handlers", () => {
             return created;
           }
           async listTasks() {
-            return [];
+            return tasks;
           }
           async upsertTasks() {
             return [];
           }
           async updateTask() {
+            return null;
+          }
+          async listTaskAttempts() {
+            return attempts;
+          }
+          async updateTaskAttempt() {
             return null;
           }
           async countRunningAgentTasks() {
@@ -78,8 +88,9 @@ describe("workflow.handlers", () => {
         mergeTaskWorktree: async () => ({ ok: true })
       }
     });
-    ({ handleCreateOrUpdatePlan } = await import("./workflow.handlers.js"));
-    ({ handleCountRunningAgentTasks } =
+    ({ handleCreateOrUpdatePlan, handlePatchPlanTask } =
+      await import("./workflow.handlers.js"));
+    ({ handleCountRunningAgentTasks, handlePatchTaskAttempt } =
       await import("./workflowTaskHandlers.js"));
   });
 
@@ -115,5 +126,37 @@ describe("workflow.handlers", () => {
     const { res, state } = mockRes();
     await handleCountRunningAgentTasks({ res });
     assert.deepEqual(state.body, { count: 3 });
+  });
+
+  it("rejects late completion patches on cancelled tasks and attempts with 409", async () => {
+    tasks = [{ id: "t1", status: "cancelled" }];
+    const taskMock = mockRes();
+    await handlePatchPlanTask({
+      req: {
+        params: { planId: "p1", taskId: "t1" },
+        body: { version: 1, status: "completed" }
+      } as never,
+      res: taskMock.res
+    });
+    assert.equal(taskMock.state.statusCode, 409);
+    assert.equal(
+      (taskMock.state.body as { error: string }).error,
+      "cancelled_task_immutable"
+    );
+
+    attempts = [{ attempt: 1, status: "cancelled" }];
+    const attemptMock = mockRes();
+    await handlePatchTaskAttempt({
+      req: {
+        params: { planId: "p1", taskId: "t1", attempt: "1" },
+        body: { version: 1, status: "completed" }
+      } as never,
+      res: attemptMock.res
+    });
+    assert.equal(attemptMock.state.statusCode, 409);
+    assert.equal(
+      (attemptMock.state.body as { error: string }).error,
+      "cancelled_attempt_immutable"
+    );
   });
 });

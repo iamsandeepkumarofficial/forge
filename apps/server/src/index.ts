@@ -14,6 +14,7 @@ import { createChatRouter } from "./api/chatRouter.js";
 import { createWorkspacesRouter } from "./api/workspacesRouter.js";
 import { startInProcessPreview } from "./preview/startInProcessPreview.js";
 import { cloudSandboxKindFromEnv } from "./projects/sandboxRuntime/resolve.js";
+import { shouldSkipInternalRateLimit } from "./internalRateLimit.js";
 
 const N_120 = 120;
 const N_1200 = 1200;
@@ -58,7 +59,9 @@ app.use(
   rateLimit({
     windowMs: 60000,
     max: Number(process.env.INTERNAL_RATE_LIMIT_PER_MIN || N_1200),
-    message: { error: "Too many requests, please try again later." }
+    message: { error: "Too many requests, please try again later." },
+    skip: (req) =>
+      shouldSkipInternalRateLimit(req.originalUrl.split("?")[0] ?? req.path)
   }),
   createInternalRouter()
 );

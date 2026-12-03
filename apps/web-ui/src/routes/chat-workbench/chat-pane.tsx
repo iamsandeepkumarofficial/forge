@@ -9,6 +9,8 @@ import { useChatPaneModel } from "./use-chat-pane-model.js";
 import { useChatPaneSession } from "./use-chat-pane-session.js";
 import { usePendingModeSwitch } from "./use-pending-mode-switch.js";
 import { usePendingAskUser } from "./use-pending-ask-user.js";
+import { usePendingApprovals } from "./use-pending-approvals.js";
+import { submitTerminalApproval } from "./pending-approvals.js";
 import { useTrackBackgroundJobs } from "./use-track-background-jobs.js";
 import { estimateConversationTokens } from "./chat-pane-tokens.js";
 import type { ChatAskUserSubmit } from "./chat-pane-view.js";
@@ -192,6 +194,10 @@ export function useChatPaneControllers(props: ChatPaneProps) {
     messages: session.messages,
     liveToolParts: session.liveToolParts
   });
+  const approvals = usePendingApprovals({
+    messages: session.messages,
+    liveToolParts: session.liveToolParts
+  });
   const [askUserSubmitting, setAskUserSubmitting] = useState(false);
   const modeSwitch = usePendingModeSwitch({
     messages: session.messages,
@@ -207,16 +213,20 @@ export function useChatPaneControllers(props: ChatPaneProps) {
     liveToolParts: session.liveToolParts
   });
   const showAskUser = Boolean(askUser.pending);
+  const showApproval = approvals.pendingAll.length > 0;
   useChatPaneSideEffects({
     session,
-    askUserPending: showAskUser,
+    askUserPending: showAskUser || showApproval,
     onTurnStatus
   });
-  const handleSubmitAskUser = (input: ChatAskUserSubmit) => {
+  const handleSubmitAskUser = (
+    input: ChatAskUserSubmit,
+    turnId?: string | null
+  ) => {
     submitAskUserFromPane({
       workspaceId,
       sessionId,
-      activeTurnId: session.activeTurnId,
+      activeTurnId: turnId ?? session.activeTurnId,
       proposal: input.proposal,
       result: input.result,
       ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -237,9 +247,11 @@ export function useChatPaneControllers(props: ChatPaneProps) {
     model,
     session,
     askUser,
+    approvals,
     askUserSubmitting,
     handleSubmitAskUser,
     showAskUser,
+    showApproval,
     modeSwitch,
     conversationTokens,
     ...messageActions
@@ -300,28 +312,19 @@ export function planHasWaitingTasks(
   return plan.tasks.some((task) => task.status === "waiting");
 }
 
-export function submitTerminalApproval(
-  sessionId: string,
-  turnId: string | null | undefined
-) {
-  if (!turnId) return undefined;
-  return async (input: {
-    taskId: string;
-    decision?: "approve" | "reject" | "skip";
-    text?: string;
-    payload?: unknown;
-  }) => {
-    const { answerChatTurn } = await import("../../lib/chat-agent.js");
-    await answerChatTurn({
-      sessionId,
-      turnId,
-      taskId: input.taskId,
-      ...(input.decision !== undefined ? { decision: input.decision } : {}),
-      ...(input.text !== undefined ? { text: input.text } : {}),
-      ...(input.payload !== undefined ? { payload: input.payload } : {})
-    });
-  };
+export function canStartPlanBuild(options: {
+  plan: PlanCardModel | null | undefined;
+  activeTurnId: string | null | undefined;
+  sessionStatus: string;
+}): boolean {
+  const { plan, activeTurnId, sessionStatus } = options;
+  if (!plan) return false;
+  if (plan.status === "planned" || plan.status === "failed") return true;
+  if (plan.status !== "running" && plan.status !== "waiting") return false;
+  return !activeTurnId && sessionStatus === "ready";
 }
+
+export { submitTerminalApproval };
 
 function ChatPaneWired(options: {
   props: ChatPaneProps;
@@ -339,22 +342,22 @@ function ChatPaneWired(options: {
     plan?.status === "completed" ||
     plan?.status === "failed" ||
     plan?.status === "cancelled";
+  const turnLive =
+    c.session.status === "streaming" || c.session.status === "submitted";
   const nextRetained = planClosed
     ? null
-    : (activeTurnId ?? retainedAnswerTurnId);
+    : (activeTurnId ?? (turnLive ? retainedAnswerTurnId : null));
   if (nextRetained !== retainedAnswerTurnId) {
     setRetainedAnswerTurnId(nextRetained);
   }
+  const waitingForAnswer = planHasWaitingTasks(plan) || c.showApproval === true;
   const answerTurnId =
-    activeTurnId ?? (planHasWaitingTasks(plan) ? nextRetained : null);
-  const canStartBuild =
-    plan != null &&
-    (plan.status === "planned" ||
-      plan.status === "failed" ||
-      (plan.status === "running" &&
-        !activeTurnId &&
-        c.session.status === "ready"));
-  const onBuildPlan = canStartBuild
+    activeTurnId ?? (waitingForAnswer && turnLive ? nextRetained : null);
+  const onBuildPlan = canStartPlanBuild({
+    plan,
+    activeTurnId,
+    sessionStatus: c.session.status
+  })
     ? () => c.session.handleBuildPlan(plan)
     : undefined;
   useEffect(() => {
@@ -370,10 +373,12 @@ function ChatPaneWired(options: {
       plan={plan}
       answerTurnId={answerTurnId}
       onBuildPlan={onBuildPlan}
-      onSubmitTerminalApproval={submitTerminalApproval(
-        props.sessionId,
-        answerTurnId
-      )}
+      onSubmitTerminalApproval={submitTerminalApproval({
+        sessionId: props.sessionId,
+        turnId: answerTurnId,
+        onDismiss: c.approvals.dismissApproval,
+        approvalTasks: c.approvals.pendingAll
+      })}
     />
   );
 }

@@ -15,8 +15,8 @@ import {
 import { streamLlmStepText } from "./chatLlmStream.js";
 
 const N_6 = 6;
-const N_50 = 50;
-const N_64 = 64;
+const N_200 = 200;
+const N_512 = 512;
 const N_800 = 800;
 
 const ANTHROPIC_THINKING_BUDGET: Record<"low" | "medium" | "high", number> = {
@@ -167,8 +167,8 @@ export function createStreamDeltaBatcher(opts: {
   quiet?: boolean;
   streamTurnId?: string;
 }): StreamDeltaBatcher {
-  const maxChars = opts.maxChars ?? N_64;
-  const maxMs = opts.maxMs ?? N_50;
+  const maxChars = opts.maxChars ?? N_512;
+  const maxMs = opts.maxMs ?? N_200;
   const skipChunks = shouldSkipStreamChunks(opts);
   let buffer = "";
   let all = "";
@@ -212,8 +212,8 @@ export function shouldFlushDeltaBatch(opts: {
   maxChars?: number;
   maxMs?: number;
 }): boolean {
-  const maxChars = opts.maxChars ?? N_64;
-  const maxMs = opts.maxMs ?? N_50;
+  const maxChars = opts.maxChars ?? N_512;
+  const maxMs = opts.maxMs ?? N_200;
   return opts.bufferLength >= maxChars || opts.elapsedMs >= maxMs;
 }
 

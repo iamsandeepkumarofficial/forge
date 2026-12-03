@@ -37,6 +37,15 @@ export {
 } from "./chat/chatToolCatalog.js";
 export { serializeChatToolDefinitions } from "./chat/serializeChatToolDefinitions.js";
 export {
+  buildUserMessageParts,
+  composeUserTextForModel,
+  formatAttachedTextForModel,
+  isAttachedTextPart,
+  modelTextFromUserParts,
+  type AttachedTextInput,
+  type AttachedTextPart
+} from "./chat/attachedText.js";
+export {
   MAX_TASKS_PER_PLAN_VERSION,
   MAX_PLAN_SECTIONS,
   MAX_AGENTS_PER_RUN,
@@ -80,6 +89,14 @@ export {
   shouldRetryTask,
   isTerminalFailureKind,
   isReplanEligibleFailure,
+  taskRetryCount,
+  TASK_PHASES,
+  TASK_TRANSITION_EVENTS,
+  deriveTaskPhase,
+  canTransitionTask,
+  transitionTask,
+  isTaskStatus,
+  InvalidTaskTransitionError,
   checkBudget,
   accrueWorkingMs,
   estimateCostUsd,
@@ -115,6 +132,8 @@ export {
   type PlanValidationResult,
   type PlanSseEventType,
   type RetryDecision,
+  type TaskPhase,
+  type TaskTransitionEvent,
   type BudgetState,
   type PlanningGateResult,
   type PlanningGateTrace

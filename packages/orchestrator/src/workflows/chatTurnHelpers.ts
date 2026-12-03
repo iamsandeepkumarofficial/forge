@@ -1,3 +1,5 @@
+import { composeUserTextForModel } from "@forge/core";
+
 export type ChatAgentMode =
   "agent" | "plan" | "debug" | "ask" | "auto" | "build";
 
@@ -5,6 +7,7 @@ export type InteractiveChatTurnArgs = {
   sessionId: string;
   turnId: string;
   userText: string;
+  attachments?: Array<{ name: string; text: string }>;
   mode: ChatAgentMode;
   provider: string;
   model?: string;
@@ -14,6 +17,16 @@ export type InteractiveChatTurnArgs = {
 
   streamTurnId?: string;
 };
+
+export function planningUserText(args: {
+  userText: string;
+  attachments?: Array<{ name: string; text: string }>;
+}): string {
+  return composeUserTextForModel({
+    text: args.userText,
+    attachments: args.attachments
+  });
+}
 
 export type InteractiveAgentArgs = InteractiveChatTurnArgs & {
   maxConcurrency?: number;

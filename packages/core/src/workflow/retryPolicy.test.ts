@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 import {
   isReplanEligibleFailure,
   isTerminalFailureKind,
-  shouldRetryTask
+  shouldRetryTask,
+  taskRetryCount
 } from "./retryPolicy.js";
 
 describe("shouldRetryTask", () => {
@@ -94,5 +95,14 @@ describe("isReplanEligibleFailure", () => {
       isReplanEligibleFailure({ failureKind: "rejected", attemptCount: 3 }),
       false
     );
+  });
+});
+
+describe("taskRetryCount", () => {
+  it("counts retries beyond the initial attempt", () => {
+    assert.equal(taskRetryCount(0), 0);
+    assert.equal(taskRetryCount(1), 0);
+    assert.equal(taskRetryCount(2), 1);
+    assert.equal(taskRetryCount(3), 2);
   });
 });

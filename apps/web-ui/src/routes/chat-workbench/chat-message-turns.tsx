@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { Paperclip } from "lucide-react";
 import { AssistantMarkdown } from "../../components/assistant-markdown.js";
 import { ThinkingBlock } from "../../components/thinking-block.js";
 import { ToolCalls } from "../../components/tool-calls.js";
 import type { ToolPart } from "../../lib/tool-display.js";
 import { UserMessageUndoButton } from "./chat-message-actions.js";
+import type { ChatAttachedText } from "./chat-attachments.js";
 
 export function looksLikePlan(text: string): boolean {
   const numbered = text
@@ -64,16 +66,61 @@ function UserTurnEditor(options: {
   );
 }
 
+function UserTurnAttachments(options: {
+  attachments: ChatAttachedText[];
+  openName: string | null;
+  onToggle: (name: string) => void;
+}) {
+  if (options.attachments.length === 0) return null;
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      <div className="flex flex-wrap justify-end gap-1.5">
+        {options.attachments.map((file) => (
+          <button
+            key={file.name}
+            type="button"
+            onClick={() => options.onToggle(file.name)}
+            className="inline-flex max-w-full items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] hover:bg-muted/80"
+            aria-label={`${options.openName === file.name ? "Hide" : "Show"} ${file.name}`}
+          >
+            <Paperclip className="size-3 shrink-0 opacity-60" />
+            <span className="truncate">{file.name}</span>
+          </button>
+        ))}
+      </div>
+      {options.attachments.map((file) =>
+        options.openName === file.name ? (
+          <pre
+            key={`${file.name}-body`}
+            className="max-h-64 overflow-auto rounded-lg border border-border bg-background px-3 py-2 text-left text-xs whitespace-pre-wrap text-foreground"
+          >
+            {file.text}
+          </pre>
+        ) : null
+      )}
+    </div>
+  );
+}
+
 export function UserTurn(options: {
   text: string;
+  attachments?: ChatAttachedText[];
   editing: boolean;
   showUndo: boolean;
   onUndo: () => void;
   onCancelEdit: () => void;
   onSubmitEdit: (text: string) => void;
 }) {
-  const { text, editing, showUndo, onUndo, onCancelEdit, onSubmitEdit } =
-    options;
+  const {
+    text,
+    attachments = [],
+    editing,
+    showUndo,
+    onUndo,
+    onCancelEdit,
+    onSubmitEdit
+  } = options;
+  const [openName, setOpenName] = useState<string | null>(null);
   if (editing) {
     return (
       <UserTurnEditor
@@ -85,9 +132,18 @@ export function UserTurn(options: {
   }
   return (
     <div className="group/msg ml-auto max-w-[92%]">
-      <p className="rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap text-foreground">
-        {text}
-      </p>
+      {text ? (
+        <p className="rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap text-foreground">
+          {text}
+        </p>
+      ) : null}
+      <UserTurnAttachments
+        attachments={attachments}
+        openName={openName}
+        onToggle={(name) =>
+          setOpenName((prev) => (prev === name ? null : name))
+        }
+      />
       {showUndo ? <UserMessageUndoButton onUndo={onUndo} /> : null}
     </div>
   );

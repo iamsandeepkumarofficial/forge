@@ -305,12 +305,62 @@ describe("ChatMessageList", () => {
       />
     );
     expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByRole("button", { name: "Branch chat" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "More actions" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Branch chat" }));
     expect(onBranchAssistant).toHaveBeenCalledWith({
       messageId: "2",
       text: "Hi there"
+    });
+  });
+
+  it("shows retry only on the latest assistant run", () => {
+    const onRevertUserMessage = vi.fn();
+    render(
+      <ChatMessageList
+        scrollerRef={createRef<HTMLDivElement | null>()}
+        stickToBottomRef={{ current: true }}
+        sessionKind="workbench"
+        projectId="p1"
+        chatId="c1"
+        messages={[
+          {
+            id: "u1",
+            role: "user",
+            parts: [{ type: "text", text: "First" }]
+          },
+          {
+            id: "a1",
+            role: "assistant",
+            parts: [{ type: "text", text: "One" }]
+          },
+          {
+            id: "u2",
+            role: "user",
+            parts: [{ type: "text", text: "Second" }]
+          },
+          {
+            id: "a2",
+            role: "assistant",
+            parts: [{ type: "text", text: "Two" }]
+          }
+        ]}
+        isStreaming={false}
+        streamingText=""
+        liveToolParts={[]}
+        status="ready"
+        error={null}
+        clearError={vi.fn()}
+        onBranchAssistant={vi.fn()}
+        onRevertUserMessage={onRevertUserMessage}
+      />
+    );
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRevertUserMessage).toHaveBeenCalledWith({
+      messageId: "u2",
+      text: "Second"
     });
   });
 

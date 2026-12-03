@@ -73,8 +73,20 @@ export {
   shouldRetryTask,
   isTerminalFailureKind,
   isReplanEligibleFailure,
+  taskRetryCount,
   type RetryDecision
 } from "./retryPolicy.js";
+export {
+  TASK_PHASES,
+  TASK_TRANSITION_EVENTS,
+  deriveTaskPhase,
+  canTransitionTask,
+  transitionTask,
+  isTaskStatus,
+  InvalidTaskTransitionError,
+  type TaskPhase,
+  type TaskTransitionEvent
+} from "./taskLifecycle.js";
 export { checkBudget, accrueWorkingMs, type BudgetState } from "./budget.js";
 export { estimateCostUsd, PRICE_PER_MTOK_USD } from "./priceTable.js";
 export { PLAN_SSE_EVENTS, type PlanSseEventType } from "./sseEvents.js";

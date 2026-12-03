@@ -25,4 +25,13 @@ describe("deriveTurnStatus", () => {
       "idle"
     );
   });
+
+  it("ignores stale pending asks once the turn is no longer live", () => {
+    expect(deriveTurnStatus({ status: "ready", pendingAskUser: true })).toBe(
+      "idle"
+    );
+    expect(deriveTurnStatus({ status: "error", pendingAskUser: true })).toBe(
+      "idle"
+    );
+  });
 });

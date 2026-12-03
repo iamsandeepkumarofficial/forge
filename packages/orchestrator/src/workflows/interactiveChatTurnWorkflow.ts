@@ -1,3 +1,4 @@
+import { buildUserMessageParts } from "@forge/core";
 import { proxyActivities, isCancellation } from "@temporalio/workflow";
 import type * as activities from "../activities/index.js";
 import {
@@ -5,11 +6,13 @@ import {
   buildResult,
   failureMessage,
   isLocalChatProvider,
+  planningUserText,
   type InteractiveChatTurnArgs,
   type InteractiveChatTurnResult
 } from "./chatTurnHelpers.js";
 import { assistantPartsForStep, runToolRoundLoop } from "./reactLoop.js";
 import { bindTerminalClassifier } from "./gates/terminalApproval.js";
+import { runNonCancellable } from "./workflowCancel.js";
 
 export type {
   ChatAgentMode,
@@ -63,9 +66,11 @@ async function handleTurnFailure(opts: {
   finalText: string;
 }): Promise<InteractiveChatTurnResult> {
   if (isCancellation(opts.err)) {
-    await short.finishChatTurn({
-      turnId: opts.args.turnId,
-      status: "cancelled"
+    await runNonCancellable(async () => {
+      await short.finishChatTurn({
+        turnId: opts.args.turnId,
+        status: "cancelled"
+      });
     });
     return buildResult(opts.args, {
       status: "cancelled",
@@ -106,7 +111,10 @@ export async function interactiveChatTurnWorkflow(
     await short.appendChatMessage({
       sessionId: args.sessionId,
       role: "user",
-      parts: [{ type: "text", text: args.userText }],
+      parts: buildUserMessageParts({
+        text: args.userText,
+        attachments: args.attachments
+      }),
       turnId: args.turnId
     });
     const loop = await runToolRoundLoop({
@@ -119,7 +127,7 @@ export async function interactiveChatTurnWorkflow(
         classify: llmActivities(args.provider).classifyTerminalCommand,
         provider: args.provider,
         model: args.model,
-        goal: args.userText
+        goal: planningUserText(args)
       }),
       args,
       currentMode: { value: args.mode },

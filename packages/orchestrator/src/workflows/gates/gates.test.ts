@@ -48,6 +48,28 @@ describe("approval and feedback gates", () => {
         value: { note: "shipped" }
       });
     }
+
+    const approvalSchema = {
+      schemaVersion: 1 as const,
+      type: "object" as const,
+      additionalProperties: false,
+      properties: {
+        approved: { type: "boolean" as const },
+        comment: { type: "string" as const }
+      },
+      required: ["approved"]
+    };
+    const bareApprove = gate.resumeTask(
+      { decision: "approve", text: "Deploy it" },
+      approvalSchema
+    );
+    assert.equal(bareApprove.kind, "completed");
+    if (bareApprove.kind === "completed") {
+      assert.deepEqual(bareApprove.output, {
+        kind: "value",
+        value: { approved: true, comment: "Deploy it" }
+      });
+    }
   });
 
   it("terminal commands pause until allowed, then remember allow always", () => {

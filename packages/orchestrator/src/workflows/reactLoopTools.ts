@@ -155,7 +155,28 @@ export function chunkTurnId(args: InteractiveChatTurnArgs): string {
   return args.streamTurnId ?? args.turnId;
 }
 
-async function runToolCallsRound(opts: {
+async function emitPausedApprovalTool(opts: {
+  short: ShortActs;
+  args: InteractiveChatTurnArgs;
+  tc: ToolCallLike;
+  part: Record<string, unknown>;
+}): Promise<void> {
+  const meta =
+    opts.part.metadata && typeof opts.part.metadata === "object"
+      ? (opts.part.metadata as Record<string, unknown>)
+      : undefined;
+  await opts.short.rejectChatToolCall({
+    turnId: chunkTurnId(opts.args),
+    toolCallId: opts.tc.toolCallId,
+    toolName: opts.tc.toolName,
+    output: String(opts.part.output ?? ""),
+    quiet: opts.args.quiet,
+    streamTurnId: opts.args.streamTurnId,
+    ...(meta ? { metadata: meta } : {})
+  });
+}
+
+type ToolCallsRoundOpts = {
   short: ShortActs;
   tools: ToolActs;
   args: InteractiveChatTurnArgs;
@@ -168,13 +189,19 @@ async function runToolCallsRound(opts: {
   approvedToolNames?: readonly string[];
   terminalGrants?: TerminalGrants & { allowOnce?: string[] };
   classifyTerminal?: ClassifyTerminalFn;
-}): Promise<{
+};
+
+type ToolCallsRoundResult = {
   count: number;
   pauseForUserInput: boolean;
   pauseForApproval: boolean;
   approvalWait?: TaskWaitReason;
   userInput?: Record<string, unknown>;
-}> {
+};
+
+async function runToolCallsRound(
+  opts: ToolCallsRoundOpts
+): Promise<ToolCallsRoundResult> {
   await appendAssistantToolInvocations(opts);
   const toolResultParts: unknown[] = [];
   const feedback = new FeedbackGate();
@@ -212,6 +239,12 @@ async function runToolCallsRound(opts: {
     if (step.pauseForApproval) {
       pauseForApproval = true;
       approvalWait = step.approvalWait;
+      await emitPausedApprovalTool({
+        short: opts.short,
+        args: opts.args,
+        tc,
+        part: step.part
+      });
     }
     if (step.pauseForUserInput) {
       pauseForUserInput = true;

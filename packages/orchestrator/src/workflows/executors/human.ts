@@ -14,6 +14,6 @@ export class HumanExecutor implements ResumableExecutor {
   }
 
   async resume(call: ExecutorResumeCall): Promise<ExecutionResult> {
-    return feedback.resumeTask(call.payload);
+    return feedback.resumeTask(call.payload, call.task.outputSchema);
   }
 }

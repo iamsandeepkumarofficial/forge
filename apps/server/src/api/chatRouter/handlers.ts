@@ -21,7 +21,10 @@ export {
   handleBranchSessionMessages,
   handleDeleteMessagesFrom
 } from "./sessionCopyHandlers.js";
-export { handleGetCurrentPlan } from "./planHandlers.js";
+export {
+  handleGetCurrentPlan,
+  handleListTaskAttempts
+} from "./planHandlers.js";
 export { handleStreamTurn, handleCancelTurn } from "./streamHandlers.js";
 export { handleTurnAnswer } from "./turnAnswer.js";
 
@@ -63,8 +66,25 @@ export async function handleListChatMessages(options: {
   }
 }
 
+function parseAttachments(
+  value: unknown
+): Array<{ name: string; text: string }> {
+  if (!Array.isArray(value)) return [];
+  const out: Array<{ name: string; text: string }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.name !== "string" || typeof row.text !== "string") continue;
+    const name = row.name.trim();
+    if (!name) continue;
+    out.push({ name, text: row.text });
+  }
+  return out;
+}
+
 function parseChatBody(body: Record<string, unknown> | undefined): {
   text: string;
+  attachments: Array<{ name: string; text: string }>;
   mode: AgentMode;
   provider: "openai" | "anthropic" | "openai-compatible";
   model: string | undefined;
@@ -72,6 +92,7 @@ function parseChatBody(body: Record<string, unknown> | undefined): {
   forceSend: boolean;
 } {
   const text = typeof body?.text === "string" ? body.text.trim() : "";
+  const attachments = parseAttachments(body?.attachments);
   const mode = parseAgentMode(body?.mode) ?? "agent";
   const providerRaw =
     typeof body?.provider === "string"
@@ -96,12 +117,21 @@ function parseChatBody(body: Record<string, unknown> | undefined): {
       ? reasoningEffortRaw
       : undefined;
   const forceSend = body?.forceSend === true;
-  return { text, mode, provider, model, reasoningEffort, forceSend };
+  return {
+    text,
+    attachments,
+    mode,
+    provider,
+    model,
+    reasoningEffort,
+    forceSend
+  };
 }
 
 async function launchTurn(options: {
   sessionId: string;
   text: string;
+  attachments?: Array<{ name: string; text: string }>;
   mode: AgentMode;
   provider: "openai" | "anthropic" | "openai-compatible";
   model: string | undefined;
@@ -135,6 +165,9 @@ async function launchTurn(options: {
       sessionId: options.sessionId,
       turnId,
       userText: options.text,
+      ...(options.attachments?.length
+        ? { attachments: options.attachments }
+        : {}),
       mode: options.mode,
       provider: options.provider,
       model: options.model,
@@ -225,6 +258,9 @@ async function queueFollowUp(options: {
     await plans.update(plan.id, {
       queuedFollowUp: {
         text: options.parsed.text,
+        ...(options.parsed.attachments.length
+          ? { attachments: options.parsed.attachments }
+          : {}),
         mode: options.parsed.mode,
         provider: options.parsed.provider,
         model: options.parsed.model,
@@ -244,6 +280,9 @@ async function queueFollowUp(options: {
       .getHandle(options.running.workflowId)
       .signal("queueFollowUp", {
         text: options.parsed.text,
+        ...(options.parsed.attachments.length
+          ? { attachments: options.parsed.attachments }
+          : {}),
         mode: options.parsed.mode,
         provider: options.parsed.provider,
         model: options.parsed.model,
@@ -284,8 +323,8 @@ export async function handleStartChat(options: {
   const sessionId = String(req.params.sessionId ?? "");
   const userId = (req as AuthedRequest).forgeUser.id;
   const parsed = parseChatBody(req.body as Record<string, unknown> | undefined);
-  if (!parsed.text) {
-    res.status(N_400).json({ error: "text required" });
+  if (!parsed.text && parsed.attachments.length === 0) {
+    res.status(N_400).json({ error: "text or attachments required" });
     return;
   }
   try {
@@ -311,6 +350,7 @@ export async function handleStartChat(options: {
     const { turnId, workflowId } = await launchTurn({
       sessionId,
       text: parsed.text,
+      attachments: parsed.attachments,
       mode: parsed.mode,
       provider: parsed.provider,
       model: parsed.model,

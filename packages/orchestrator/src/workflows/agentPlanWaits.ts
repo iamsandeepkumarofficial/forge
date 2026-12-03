@@ -13,7 +13,7 @@ import { applyExecutionResult } from "./agentPlanLaunch.js";
 import { resumeWaitingTask } from "./agentPlanDispatch.js";
 import type { PlanRunContext } from "./agentPlanTypes.js";
 
-function waitTimeoutMs(task: TaskState): number {
+export function waitTimeoutMs(task: TaskState): number {
   const kind = task.waitReason?.kind;
   if (kind === "ask_user") return ASK_USER_TIMEOUT_MS;
   return HUMAN_APPROVAL_TIMEOUT_MS;
@@ -59,16 +59,17 @@ export async function maybeApplyAnswer(ctx: PlanRunContext): Promise<void> {
       ? answer.text.trim()
       : undefined;
   for (const t of targets) {
-    const note =
-      resolvedDecision === "reject" || resolvedDecision === "skip"
-        ? `You rejected ${t.id}${comment ? `: ${comment}` : "."}`
-        : `You approved ${t.id}${comment ? `: ${comment}` : "."}`;
-    await ctx.short.appendChatMessage({
-      sessionId: ctx.args.sessionId,
-      role: "user",
-      parts: [{ type: "text", text: note }],
-      turnId: ctx.args.turnId
-    });
+    if (ctx.short.appendPlanChunk) {
+      await ctx.short.appendPlanChunk({
+        turnId: ctx.args.turnId,
+        eventType: "approval_resolved",
+        payload: {
+          taskId: t.id,
+          decision: resolvedDecision,
+          ...(comment ? { comment } : {})
+        }
+      });
+    }
   }
   const payload =
     answer.payload !== undefined
@@ -101,26 +102,16 @@ export async function expireTimedOutWaits(
     const since = t.waitingSinceMs ?? now;
     if (now - since < waitTimeoutMs(t)) continue;
     any = true;
-    if (t.waitReason?.kind === "ask_user") {
-      await applyExecutionResult({
-        ctx,
-        taskId: t.id,
-        result: {
-          kind: "failed",
-          error: "timed_out",
-          failureKind: "timed_out"
-        },
-        worktreePath: null
-      });
-      t.waitingSinceMs = undefined;
-      continue;
-    }
+    const error =
+      t.waitReason?.kind === "ask_user"
+        ? "Question timed out after 30m"
+        : "Approval timed out after 24h";
     await applyExecutionResult({
       ctx,
       taskId: t.id,
       result: {
         kind: "failed",
-        error: "timed_out",
+        error,
         failureKind: "timed_out"
       },
       worktreePath: null

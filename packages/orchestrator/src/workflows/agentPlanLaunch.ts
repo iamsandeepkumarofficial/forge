@@ -1,5 +1,10 @@
-import { sleep } from "@temporalio/workflow";
-import type { ExecutionResult, TaskExecutionContext } from "@forge/core";
+import { isCancellation, sleep } from "@temporalio/workflow";
+import {
+  transitionTask,
+  type ExecutionResult,
+  type TaskExecutionContext,
+  type TaskTransitionEvent
+} from "@forge/core";
 import type { TaskBuckets } from "./agentPlanClassify.js";
 import type { PlanRunContext } from "./agentPlanTypes.js";
 import type { TaskState } from "./agentWorkflowModel.js";
@@ -7,7 +12,6 @@ import { effectiveIsolation } from "./taskIsolation.js";
 import {
   accumulateMetrics,
   finalizeCompletedOutput,
-  mergeCompletedWorktree,
   persistExecutionResult,
   transcriptNoteFromOutput
 } from "./taskLaunchPrep.js";
@@ -15,6 +19,11 @@ import {
 export { transcriptNoteFromOutput };
 
 const STALL_SLEEP = "2 seconds";
+
+type WaitParkEvent = Extract<
+  TaskTransitionEvent,
+  "parkHuman" | "parkApproval" | "parkTool"
+>;
 
 export function executionContextFor(opts: {
   ctx: PlanRunContext;
@@ -31,11 +40,66 @@ export function executionContextFor(opts: {
   };
 }
 
+async function mergeCompletedWorktree(opts: {
+  ctx: PlanRunContext;
+  task: TaskState;
+  worktreePath: string;
+}): Promise<boolean> {
+  const merge = await opts.ctx.short.mergeTaskWorktree({
+    sessionId: opts.ctx.args.sessionId,
+    taskId: opts.task.id,
+    taskWorktreePath: opts.worktreePath
+  });
+  if (merge.ok) {
+    return true;
+  }
+  transitionTask(opts.task, "parkTool");
+  opts.task.waitingSinceMs = Date.now();
+  opts.task.waitReason = {
+    kind: "merge_conflict",
+    payload: {
+      paths: merge.paths ?? [],
+      message: merge.message
+    }
+  };
+  if (
+    opts.task.attemptInProgress &&
+    opts.ctx.short.closeTaskAttempt &&
+    opts.task.attemptCount >= 1
+  ) {
+    await opts.ctx.short.closeTaskAttempt({
+      planId: opts.ctx.planId,
+      version: opts.ctx.version,
+      taskId: opts.task.id,
+      attempt: opts.task.attemptCount,
+      status: "waiting",
+      finishedAt: null
+    });
+  }
+  await opts.ctx.short.persistTask({
+    planId: opts.ctx.planId,
+    version: opts.ctx.version,
+    taskId: opts.task.id,
+    patch: {
+      status: "waiting",
+      waitReason: opts.task.waitReason
+    }
+  });
+  await opts.ctx.short.publishMergeConflict({
+    turnId: opts.ctx.args.turnId,
+    status: "waiting_human",
+    paths: merge.paths ?? [],
+    originatingTaskIds: [opts.task.id]
+  });
+  return false;
+}
+
 export async function applyExecutionResult(opts: {
   ctx: PlanRunContext;
   taskId: string;
   result: ExecutionResult;
   worktreePath: string | null;
+  waitEvent?: WaitParkEvent;
 }): Promise<void> {
   const task = opts.ctx.tasks.find((item) => item.id === opts.taskId);
   if (!task) {
@@ -52,20 +116,24 @@ export async function applyExecutionResult(opts: {
     result = finalized.result;
     materialized = finalized.materialized;
   }
+  if (result.kind === "completed" && opts.worktreePath) {
+    const merged = await mergeCompletedWorktree({
+      ctx: opts.ctx,
+      task,
+      worktreePath: opts.worktreePath
+    });
+    if (!merged) {
+      return;
+    }
+  }
   accumulateMetrics({ ctx: opts.ctx, result, materialized });
   await persistExecutionResult({
     ctx: opts.ctx,
     task,
     result,
-    materialized
+    materialized,
+    ...(opts.waitEvent ? { waitEvent: opts.waitEvent } : {})
   });
-  if (result.kind === "completed" && opts.worktreePath) {
-    await mergeCompletedWorktree({
-      ctx: opts.ctx,
-      task,
-      worktreePath: opts.worktreePath
-    });
-  }
 }
 
 export function serializeAgentStarts(opts: {
@@ -110,16 +178,34 @@ export function trackInFlight(opts: {
   ctx: PlanRunContext;
   task: TaskState;
   worktreePath: string | null;
+  cancel?: () => void;
   resultPromise: Promise<ExecutionResult>;
 }): void {
   opts.ctx.inFlight.set(opts.task.id, {
     taskId: opts.task.id,
     worktreePath: opts.worktreePath,
-    resultPromise: opts.resultPromise.then((result) => ({
-      taskId: opts.task.id,
-      result,
-      worktreePath: opts.worktreePath
-    }))
+    ...(opts.cancel ? { cancel: opts.cancel } : {}),
+    resultPromise: opts.resultPromise.then(
+      (result) => ({
+        taskId: opts.task.id,
+        result,
+        worktreePath: opts.worktreePath
+      }),
+      (err) => ({
+        taskId: opts.task.id,
+        result: isCancellation(err)
+          ? {
+              kind: "failed" as const,
+              error: "cancelled",
+              failureKind: "cancelled" as const
+            }
+          : {
+              kind: "failed" as const,
+              error: err instanceof Error ? err.message : String(err)
+            },
+        worktreePath: opts.worktreePath
+      })
+    )
   });
 }
 

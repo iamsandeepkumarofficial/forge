@@ -59,6 +59,7 @@ export async function rejectChatToolCall(input: {
   output: string;
   quiet?: boolean;
   streamTurnId?: string;
+  metadata?: Record<string, unknown>;
 }): Promise<void> {
   if (shouldSkipChunks(input)) return;
   await appendChunk({
@@ -76,7 +77,8 @@ export async function rejectChatToolCall(input: {
       toolCallId: input.toolCallId,
       toolName: input.toolName,
       success: false,
-      output: input.output.slice(0, N_8000)
+      output: input.output.slice(0, N_8000),
+      ...(input.metadata ? { metadata: input.metadata } : {})
     }
   });
 }

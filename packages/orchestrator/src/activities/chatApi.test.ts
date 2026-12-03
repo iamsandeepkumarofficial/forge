@@ -1,6 +1,7 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  appendChunk,
   appendChatMessage,
   ensureChatSandbox,
   finishChatTurn,
@@ -75,5 +76,27 @@ describe("chatApi", () => {
       status: "completed",
       error: null
     });
+  });
+
+  it("appendChunk retries a transient 429 then succeeds", async () => {
+    let attempts = 0;
+    globalThis.fetch = (async () => {
+      attempts += 1;
+      if (attempts < 3) {
+        return new Response(
+          JSON.stringify({
+            error: "Too many requests, please try again later."
+          }),
+          { status: 429 }
+        );
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    await appendChunk({
+      turnId: "t1",
+      eventType: "text_delta",
+      payload: { text: "hi" }
+    });
+    assert.equal(attempts, 3);
   });
 });

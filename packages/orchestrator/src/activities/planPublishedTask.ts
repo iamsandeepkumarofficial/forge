@@ -1,4 +1,26 @@
-export function publishedTaskFromRow(t: Record<string, unknown>) {
+export function publishedTaskFromRow(t: Record<string, unknown>): {
+  id: string;
+  description: string;
+  executor: "agent" | "tool" | "human";
+  dependencies: string[];
+  status: string;
+  idempotent: boolean;
+  requiresApproval: boolean;
+  attemptCount: number;
+  waitReason: unknown;
+  error?: string | null;
+  failureKind?: string | null;
+  isolation?: "inline" | "child";
+  rationale?: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  inputMappings?: unknown[];
+  input?: unknown;
+} {
+  const isolation =
+    t.isolation === "child" || t.isolation === "inline"
+      ? t.isolation
+      : undefined;
   return {
     id: String(t.id ?? ""),
     description: String(t.description ?? t.id ?? ""),
@@ -17,9 +39,7 @@ export function publishedTaskFromRow(t: Record<string, unknown>) {
     ...(typeof t.failureKind === "string"
       ? { failureKind: t.failureKind }
       : {}),
-    ...(t.isolation === "child" || t.isolation === "inline"
-      ? { isolation: t.isolation }
-      : {}),
+    ...(isolation ? { isolation } : {}),
     ...(typeof t.rationale === "string" ? { rationale: t.rationale } : {}),
     ...(t.inputSchema && typeof t.inputSchema === "object"
       ? { inputSchema: t.inputSchema as Record<string, unknown> }

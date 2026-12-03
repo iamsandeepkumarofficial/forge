@@ -4,7 +4,8 @@ import type { PlanCardModel, PlanCardTask } from "./plan-card.js";
 export type ChatWaitItem =
   | { kind: "feedback"; proposal: AskUserProposal; taskId?: string }
   | { kind: "feedback-text"; task: PlanCardTask }
-  | { kind: "approval"; task: PlanCardTask };
+  | { kind: "approval"; task: PlanCardTask }
+  | { kind: "human-task"; task: PlanCardTask };
 
 type FeedbackSlot = { kind: "feedback-slot"; task: PlanCardTask };
 
@@ -36,13 +37,19 @@ function isApprovalWait(task: PlanCardTask): boolean {
   return task.waitReason?.kind === "approval" || task.requiresApproval === true;
 }
 
+function isHumanTaskWait(task: PlanCardTask): boolean {
+  return task.status === "waiting" && task.executor === "human";
+}
+
 export function chatWaitStack(options: {
   plan?: PlanCardModel | null;
   proposals?: AskUserProposal[];
+  approvals?: PlanCardTask[];
 }): ChatWaitItem[] {
   const proposals = options.proposals ?? [];
   const used = new Set<number>();
   const draft: Array<ChatWaitItem | FeedbackSlot> = [];
+  const usedApprovalIds = new Set<string>();
 
   const claimByPrompt = (task: PlanCardTask): AskUserProposal | undefined => {
     const prompt = waitPrompt(task);
@@ -65,7 +72,13 @@ export function chatWaitStack(options: {
       continue;
     }
     if (isApprovalWait(task)) {
+      usedApprovalIds.add(task.id);
       draft.push({ kind: "approval", task });
+      continue;
+    }
+    if (isHumanTaskWait(task)) {
+      usedApprovalIds.add(task.id);
+      draft.push({ kind: "human-task", task });
     }
   }
 
@@ -81,5 +94,8 @@ export function chatWaitStack(options: {
   const unbound = leftovers
     .slice(leftoverAt)
     .map((proposal): ChatWaitItem => ({ kind: "feedback", proposal }));
-  return [...filled, ...unbound];
+  const unboundApprovals = (options.approvals ?? [])
+    .filter((task) => !usedApprovalIds.has(task.id))
+    .map((task): ChatWaitItem => ({ kind: "approval", task }));
+  return [...filled, ...unbound, ...unboundApprovals];
 }

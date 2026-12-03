@@ -103,4 +103,52 @@ describe("chatWaitStack", () => {
       )
     ).toEqual(["Which env?", "Which region?"]);
   });
+
+  it("surfaces transcript approvals when there is no plan wait", () => {
+    const items = chatWaitStack({
+      approvals: [
+        task({
+          id: "c1",
+          description: "python3 -c print(1)",
+          waitReason: {
+            kind: "approval",
+            payload: {
+              toolName: "run_terminal",
+              command: "python3 -c print(1)"
+            }
+          }
+        })
+      ]
+    });
+    expect(items).toEqual([
+      {
+        kind: "approval",
+        task: expect.objectContaining({ id: "c1" })
+      }
+    ]);
+  });
+
+  it("includes waiting human tasks in the chat wait stack", () => {
+    const items = chatWaitStack({
+      plan: {
+        goal: "Ship",
+        status: "waiting",
+        version: 1,
+        tasks: [
+          task({
+            id: "approval",
+            description: "Approve release",
+            executor: "human",
+            waitReason: { kind: "approval", payload: { mode: "task" } }
+          })
+        ]
+      }
+    });
+    expect(items).toEqual([
+      {
+        kind: "human-task",
+        task: expect.objectContaining({ id: "approval", executor: "human" })
+      }
+    ]);
+  });
 });

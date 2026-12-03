@@ -1,30 +1,29 @@
-import {
-  isCancellation,
-  workflowInfo,
-  defineSignal,
-  setHandler
-} from "@temporalio/workflow";
+import { isCancellation, workflowInfo, setHandler } from "@temporalio/workflow";
 import {
   MAX_AGENTS_PER_RUN,
-  type QueuedFollowUp,
+  buildUserMessageParts,
+  canTransitionTask,
+  isTaskStatus,
+  transitionTask,
   type TaskStatus
 } from "@forge/core";
 import {
   buildResult,
   failureMessage,
   isLocalChatProvider,
-  assistantTextForFinalize,
+  planningUserText,
   type InteractiveChatTurnResult
 } from "./chatTurnHelpers.js";
 import type { InteractiveAgentArgs } from "./chatTurnHelpers.js";
-import { assistantPartsForStep, runToolRoundLoop } from "./reactLoop.js";
 import { draftToTasks, type TaskState } from "./agentWorkflowModel.js";
 import { persistCtxTasks } from "./agentPlanPersist.js";
 import {
   createPlanRunContext,
+  requestPlanCancel,
   runPlanExecutionLoop,
   type PlanRunContext
 } from "./agentPlanLoop.js";
+import { runNonCancellable } from "./workflowCancel.js";
 import { userRequestsSubAgents } from "./taskIsolation.js";
 import { bindTerminalClassifier } from "./gates/terminalApproval.js";
 import {
@@ -41,24 +40,23 @@ import {
   markPlanRunning,
   persistPublishedPlan
 } from "./interactiveAgentPlan.js";
+import { runDirectReactTurn } from "./interactiveAgentDirect.js";
+import {
+  cancelRunSignal,
+  forceSendSignal,
+  queueFollowUpSignal,
+  startPlanSignal,
+  userAnswerSignal
+} from "./interactiveAgentSignals.js";
 
 export type { InteractiveAgentArgs };
-
-export const queueFollowUpSignal =
-  defineSignal<[QueuedFollowUp]>("queueFollowUp");
-export const forceSendSignal = defineSignal("forceSend");
-export const userAnswerSignal = defineSignal<
-  [
-    {
-      text?: string;
-      taskId?: string;
-      decision?: "approve" | "reject" | "skip";
-      payload?: unknown;
-    }
-  ]
->("userAnswer");
-export const startPlanSignal = defineSignal("startPlan");
-export const cancelRunSignal = defineSignal("cancelRun");
+export {
+  cancelRunSignal,
+  forceSendSignal,
+  queueFollowUpSignal,
+  startPlanSignal,
+  userAnswerSignal
+} from "./interactiveAgentSignals.js";
 
 function llmActivities(provider: string) {
   return isLocalChatProvider(provider) ? llmLocal : llmCloud;
@@ -69,7 +67,7 @@ function bindPlanSignals(ctx: PlanRunContext): void {
     ctx.queuedFollowUp = q;
   });
   setHandler(forceSendSignal, () => {
-    ctx.cancelRequested = true;
+    requestPlanCancel(ctx);
   });
   setHandler(userAnswerSignal, (a) => {
     ctx.pendingAnswer = a;
@@ -78,50 +76,7 @@ function bindPlanSignals(ctx: PlanRunContext): void {
     ctx.buildRequested = true;
   });
   setHandler(cancelRunSignal, () => {
-    ctx.cancelRequested = true;
-  });
-}
-
-async function runDirectReactTurn(opts: {
-  args: InteractiveAgentArgs;
-  toolNameSet: Set<string>;
-}): Promise<InteractiveChatTurnResult> {
-  const loop = await runToolRoundLoop({
-    deps: {
-      short,
-      llm: llmActivities(opts.args.provider),
-      tools
-    },
-    classifyTerminal: bindTerminalClassifier({
-      classify: llmActivities(opts.args.provider).classifyTerminalCommand,
-      provider: opts.args.provider,
-      model: opts.args.model,
-      goal: opts.args.userText
-    }),
-    args: opts.args,
-    currentMode: { value: opts.args.mode },
-    toolNameSet: opts.toolNameSet
-  });
-  const finalText = assistantTextForFinalize({
-    text: loop.finalText,
-    reasoningText: loop.finalReasoningText,
-    toolCallCount: loop.toolCallCount
-  });
-  await short.finalizeChatTurn({
-    sessionId: opts.args.sessionId,
-    turnId: opts.args.turnId,
-    assistantParts: assistantPartsForStep({
-      reasoningText: loop.finalReasoningText,
-      text: finalText
-    }),
-    status: "completed"
-  });
-  return buildResult(opts.args, {
-    status: "completed",
-    rounds: loop.rounds,
-    toolNames: [...opts.toolNameSet].sort(),
-    toolCallCount: loop.toolCallCount,
-    finalText
+    requestPlanCancel(ctx);
   });
 }
 
@@ -134,9 +89,11 @@ async function handleAgentFailure(opts: {
   finalText: string;
 }): Promise<InteractiveChatTurnResult> {
   if (isCancellation(opts.err)) {
-    await short.finishChatTurn({
-      turnId: opts.args.turnId,
-      status: "cancelled"
+    await runNonCancellable(async () => {
+      await short.finishChatTurn({
+        turnId: opts.args.turnId,
+        status: "cancelled"
+      });
     });
     return buildResult(opts.args, {
       status: "cancelled",
@@ -173,7 +130,7 @@ async function runPlannedTurn(opts: {
   const draft = await planner.createPlan({
     sessionId: opts.args.sessionId,
     turnId: opts.args.turnId,
-    goal: opts.args.userText,
+    goal: planningUserText(opts.args),
     provider: opts.args.provider,
     model: opts.args.model,
     mode: opts.args.mode
@@ -194,7 +151,7 @@ async function runPlannedTurn(opts: {
       classify: llm.classifyTerminalCommand,
       provider: opts.args.provider,
       model: opts.args.model,
-      goal: opts.args.userText
+      goal: planningUserText(opts.args)
     }),
     react: { short, llm, tools },
     ...(forceChildIsolation ? { forceChildIsolation: true } : {}),
@@ -234,11 +191,7 @@ function taskStatesFromPublished(
     description: t.description,
     executor: t.executor,
     dependencies: t.dependencies,
-    status: (t.status === "completed" ||
-    t.status === "failed" ||
-    t.status === "cancelled"
-      ? t.status
-      : "pending") as TaskStatus,
+    status: (isTaskStatus(t.status) ? t.status : "pending") as TaskStatus,
     idempotent: t.idempotent,
     requiresApproval: t.requiresApproval,
     attemptCount: t.attemptCount,
@@ -308,8 +261,8 @@ async function runExecutePublishedPlan(opts: {
   ctx.replanCount = published.replanCount;
 
   for (const task of ctx.tasks) {
-    if (task.status === "completed") continue;
-    task.status = "pending";
+    if (!canTransitionTask(task.status, "recover")) continue;
+    transitionTask(task, "recover");
     task.error = undefined;
     task.failureKind = null;
     task.waitReason = null;
@@ -330,7 +283,10 @@ async function runInteractiveAgent(opts: {
     await short.appendChatMessage({
       sessionId: opts.args.sessionId,
       role: "user",
-      parts: [{ type: "text", text: opts.args.userText || "Build plan" }],
+      parts: buildUserMessageParts({
+        text: opts.args.userText || "Build plan",
+        attachments: opts.args.attachments
+      }),
       turnId: opts.args.turnId
     });
     return runExecutePublishedPlan(opts);
@@ -338,13 +294,16 @@ async function runInteractiveAgent(opts: {
   await short.appendChatMessage({
     sessionId: opts.args.sessionId,
     role: "user",
-    parts: [{ type: "text", text: opts.args.userText }],
+    parts: buildUserMessageParts({
+      text: opts.args.userText,
+      attachments: opts.args.attachments
+    }),
     turnId: opts.args.turnId
   });
   const gate = await planner.runPlanningGate({
     sessionId: opts.args.sessionId,
     turnId: opts.args.turnId,
-    userText: opts.args.userText,
+    userText: planningUserText(opts.args),
     provider: opts.args.provider,
     model: opts.args.model,
     mode: opts.args.mode

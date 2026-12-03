@@ -38,14 +38,17 @@ export function PlanChatSection(props: {
   plan: PlanCardModel;
   onOpenInPanel?: () => void;
   onBuild?: () => void | Promise<void>;
+  isExecuting?: boolean;
 }) {
-  const { plan, onOpenInPanel, onBuild } = props;
+  const { plan, onOpenInPanel, onBuild, isExecuting = true } = props;
   const [building, setBuilding] = useState(false);
 
   const canBuild = Boolean(onBuild);
   const isBuilding =
     building ||
-    (!canBuild && (plan.status === "running" || plan.status === "waiting"));
+    (!canBuild &&
+      isExecuting &&
+      (plan.status === "running" || plan.status === "waiting"));
   return (
     <section
       aria-label="Created Plan"
@@ -135,6 +138,11 @@ function PlanTodoRow({ task }: { task: PlanCardTask }) {
       >
         {task.description}
       </span>
+      {task.requiresApproval && !done ? (
+        <span className="mt-0.5 shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1 text-[10px] text-amber-800 dark:text-amber-300">
+          Approval
+        </span>
+      ) : null}
       <Bot
         aria-hidden
         className="mt-0.5 size-3.5 shrink-0 text-muted-foreground/60"

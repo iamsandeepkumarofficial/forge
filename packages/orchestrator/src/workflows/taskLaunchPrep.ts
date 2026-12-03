@@ -1,10 +1,12 @@
 import {
   isValueOutput,
+  transitionTask,
   validateTaskInput,
   validateTaskOutput,
   type ExecutionResult,
   type TaskFailureKind,
-  type TaskOutput
+  type TaskOutput,
+  type TaskTransitionEvent
 } from "@forge/core";
 import type { PlanRunContext } from "./agentPlanTypes.js";
 import type { TaskState } from "./agentWorkflowModel.js";
@@ -12,35 +14,9 @@ import { ensureTaskStreamTurn } from "./agentChildArgs.js";
 import { effectiveIsolation } from "./taskIsolation.js";
 import { transcriptNoteFromOutput } from "./taskResultNote.js";
 import { isToolInvocationInput } from "./taskInputShape.js";
+import { closeCurrentAttempt, syncAttemptOnStart } from "./taskAttemptSync.js";
 
 export { isToolInvocationInput };
-
-async function closeCurrentAttempt(opts: {
-  ctx: PlanRunContext;
-  task: TaskState;
-  status: string;
-  failureKind?: TaskFailureKind | null;
-  output?: unknown;
-  error?: string | null;
-}): Promise<void> {
-  if (!opts.ctx.short.closeTaskAttempt || opts.task.attemptCount < 1) {
-    return;
-  }
-  await opts.ctx.short.closeTaskAttempt({
-    planId: opts.ctx.planId,
-    version: opts.ctx.version,
-    taskId: opts.task.id,
-    attempt: opts.task.attemptCount,
-    status: opts.status,
-    ...(opts.failureKind !== undefined
-      ? { failureKind: opts.failureKind }
-      : {}),
-    ...(opts.output !== undefined ? { output: opts.output } : {}),
-    ...(opts.error !== undefined ? { error: opts.error } : {}),
-    finishedAt: new Date().toISOString()
-  });
-  opts.task.attemptInProgress = false;
-}
 
 export {
   accumulateMetrics,
@@ -134,16 +110,39 @@ export async function finalizeCompletedOutput(opts: {
   };
 }
 
+type WaitParkEvent = Extract<
+  TaskTransitionEvent,
+  "parkHuman" | "parkApproval" | "parkTool"
+>;
+
 async function persistWaitingResult(opts: {
   ctx: PlanRunContext;
   task: TaskState;
   result: Extract<ExecutionResult, { kind: "waiting" }>;
+  waitEvent?: WaitParkEvent;
 }): Promise<void> {
   const { ctx, task, result } = opts;
-  task.status = "waiting";
+  if (task.status !== "waiting") {
+    transitionTask(task, opts.waitEvent ?? "parkTool");
+  }
   task.waitReason = result.waitReason;
+  task.waitingSinceMs = Date.now();
   task.error = undefined;
   task.failureKind = null;
+  if (
+    task.attemptInProgress &&
+    ctx.short.closeTaskAttempt &&
+    task.attemptCount >= 1
+  ) {
+    await ctx.short.closeTaskAttempt({
+      planId: ctx.planId,
+      version: ctx.version,
+      taskId: task.id,
+      attempt: task.attemptCount,
+      status: "waiting",
+      finishedAt: null
+    });
+  }
 
   await ctx.short.persistTask({
     planId: ctx.planId,
@@ -176,8 +175,9 @@ async function persistCompletedResult(opts: {
   materialized?: unknown;
 }): Promise<void> {
   const { ctx, task, result } = opts;
-  task.status = "completed";
+  transitionTask(task, "complete");
   task.waitReason = null;
+  task.waitingSinceMs = undefined;
   task.error = undefined;
   task.failureKind = null;
   task.output = result.output;
@@ -232,8 +232,9 @@ async function persistFailedResult(opts: {
 }): Promise<void> {
   const { ctx, task, result } = opts;
   const failureKind: TaskFailureKind = result.failureKind ?? "transient";
-  task.status = "failed";
+  transitionTask(task, "fail");
   task.waitReason = null;
+  task.waitingSinceMs = undefined;
   task.error = result.error;
   task.failureKind = failureKind;
   task.streamTurnId = null;
@@ -273,12 +274,14 @@ export async function persistExecutionResult(opts: {
   task: TaskState;
   result: ExecutionResult;
   materialized?: unknown;
+  waitEvent?: WaitParkEvent;
 }): Promise<void> {
   if (opts.result.kind === "waiting") {
     await persistWaitingResult({
       ctx: opts.ctx,
       task: opts.task,
-      result: opts.result
+      result: opts.result,
+      ...(opts.waitEvent ? { waitEvent: opts.waitEvent } : {})
     });
     return;
   }
@@ -298,88 +301,45 @@ export async function persistExecutionResult(opts: {
   });
 }
 
-export async function mergeCompletedWorktree(opts: {
-  ctx: PlanRunContext;
-  task: TaskState;
-  worktreePath: string;
-}): Promise<void> {
-  const merge = await opts.ctx.short.mergeTaskWorktree({
-    sessionId: opts.ctx.args.sessionId,
-    taskId: opts.task.id,
-    taskWorktreePath: opts.worktreePath
-  });
-  if (merge.ok) {
-    return;
-  }
-  opts.task.status = "waiting";
-  opts.task.waitReason = {
-    kind: "merge_conflict",
-    payload: {
-      paths: merge.paths ?? [],
-      message: merge.message
-    }
-  };
-  await opts.ctx.short.persistTask({
-    planId: opts.ctx.planId,
-    version: opts.ctx.version,
-    taskId: opts.task.id,
-    patch: {
-      status: "waiting",
-      waitReason: opts.task.waitReason
-    }
-  });
-  await opts.ctx.short.publishMergeConflict({
-    turnId: opts.ctx.args.turnId,
-    status: "waiting_human",
-    paths: merge.paths ?? [],
-    originatingTaskIds: [opts.task.id]
-  });
-}
-
 export async function markTaskRunning(opts: {
   ctx: PlanRunContext;
   task: TaskState;
-
   attemptInput?: unknown;
 }): Promise<void> {
-  opts.task.status = "running";
-  opts.task.waitReason = null;
-  opts.task.error = undefined;
-  opts.task.failureKind = null;
-  const resumeSameAttempt = opts.task.attemptInProgress === true;
-  if (!resumeSameAttempt) {
-    opts.task.attemptCount += 1;
-  }
-  opts.task.attemptInProgress = true;
+  const { ctx, task } = opts;
+  transitionTask(task, "schedule");
+  task.waitReason = null;
+  task.waitingSinceMs = undefined;
+  task.error = undefined;
+  task.failureKind = null;
+  const resumeSameAttempt = task.attemptInProgress === true;
+  if (!resumeSameAttempt) task.attemptCount += 1;
+  task.attemptInProgress = true;
   const isolation = effectiveIsolation({
-    task: opts.task,
-    forceChildIsolation: opts.ctx.forceChildIsolation
+    task,
+    forceChildIsolation: ctx.forceChildIsolation
   });
   if (isolation === "child") {
-    await ensureTaskStreamTurn({ ctx: opts.ctx, task: opts.task });
+    await ensureTaskStreamTurn({ ctx, task });
   } else {
-    opts.task.streamTurnId = null;
+    task.streamTurnId = null;
   }
-  const streamTurnId = opts.task.streamTurnId ?? null;
+  const streamTurnId = task.streamTurnId ?? null;
   const startedAt = new Date().toISOString();
-  if (!resumeSameAttempt && opts.ctx.short.openTaskAttempt) {
-    await opts.ctx.short.openTaskAttempt({
-      planId: opts.ctx.planId,
-      version: opts.ctx.version,
-      taskId: opts.task.id,
-      attempt: opts.task.attemptCount,
-      status: "running",
-      input: opts.attemptInput ?? opts.task.input,
-      startedAt
-    });
-  }
-  await opts.ctx.short.persistTask({
-    planId: opts.ctx.planId,
-    version: opts.ctx.version,
-    taskId: opts.task.id,
+  await syncAttemptOnStart({
+    ctx,
+    task,
+    resumeSameAttempt,
+    attemptInput: opts.attemptInput,
+    startedAt
+  });
+  await ctx.short.persistTask({
+    planId: ctx.planId,
+    version: ctx.version,
+    taskId: task.id,
     patch: {
       status: "running",
-      attemptCount: opts.task.attemptCount,
+      attemptCount: task.attemptCount,
       waitReason: null,
       error: null,
       failureKind: null,
@@ -387,24 +347,24 @@ export async function markTaskRunning(opts: {
       streamTurnId
     }
   });
-  await opts.ctx.short.publishTaskUpdated({
-    turnId: opts.ctx.args.turnId,
+  await ctx.short.publishTaskUpdated({
+    turnId: ctx.args.turnId,
     task: {
-      id: opts.task.id,
+      id: task.id,
       status: "running",
-      attemptCount: opts.task.attemptCount,
-      description: opts.task.description,
+      attemptCount: task.attemptCount,
+      description: task.description,
       ...(streamTurnId ? { streamTurnId } : {}),
       ...(isolation === "child" ? { isolation: "child" } : {})
     }
   });
-  await opts.ctx.short.appendPlanChunk({
-    turnId: opts.ctx.args.turnId,
+  await ctx.short.appendPlanChunk({
+    turnId: ctx.args.turnId,
     eventType: "task_started",
     payload: {
-      taskId: opts.task.id,
-      description: opts.task.description,
-      attempt: opts.task.attemptCount,
+      taskId: task.id,
+      description: task.description,
+      attempt: task.attemptCount,
       ...(streamTurnId ? { streamTurnId } : {})
     }
   });

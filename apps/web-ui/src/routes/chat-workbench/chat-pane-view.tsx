@@ -21,6 +21,8 @@ import type { CommittedTurnStep } from "./committed-turn-step.js";
 import type { PlanCardModel } from "./plan-card.js";
 import type { PlanCardTask } from "./plan-card.js";
 import { ApprovalGateForm } from "./plan-card-body.js";
+import { HumanOutputForm } from "./human-output-form.js";
+import { PlanWaitReply } from "./plan-wait-reply.js";
 
 export type ChatAskUserSubmit = {
   result: AskUserSubmitResult;
@@ -57,6 +59,7 @@ export type ChatPaneViewProps = {
   pendingAskUser?: AskUserProposal | null;
 
   pendingAskUsers?: AskUserProposal[];
+  pendingApprovals?: PlanCardTask[];
   onSubmitAskUser?: (input: ChatAskUserSubmit) => void;
   askUserSubmitting?: boolean;
   onSubmitTerminalApproval?: (input: {
@@ -112,7 +115,10 @@ export function ChatPaneView(props: ChatPaneViewProps) {
         committedSteps={o.committedSteps}
         historyLoaded={o.historyLoaded}
         status={o.status}
-        waiting={Boolean(o.pendingAskUser)}
+        waiting={Boolean(
+          (o.onSubmitAskUser && o.pendingAskUser) ||
+          (o.onSubmitTerminalApproval && (o.pendingApprovals?.length ?? 0) > 0)
+        )}
         error={o.error}
         clearError={o.clearError}
         onPickStarter={o.setInput}
@@ -124,12 +130,14 @@ export function ChatPaneView(props: ChatPaneViewProps) {
         plan={o.plan}
         onOpenPlan={o.onOpenPlan}
         onBuildPlan={o.onBuildPlan}
+        planExecuting={o.status === "streaming" || o.status === "submitted"}
       />
       <ChatPaneWaitStack
         plan={o.plan}
         proposals={
           o.pendingAskUsers ?? (o.pendingAskUser ? [o.pendingAskUser] : [])
         }
+        approvals={o.pendingApprovals ?? []}
         onSubmitAskUser={o.onSubmitAskUser}
         askUserSubmitting={o.askUserSubmitting}
         onSubmitApproval={o.onSubmitTerminalApproval}
@@ -206,17 +214,44 @@ function peekLabel(item: ChatWaitItem): string {
   return item.task.description;
 }
 
+function filterAnswerableWaits(
+  items: ChatWaitItem[],
+  props: {
+    onSubmitAskUser?: (input: ChatAskUserSubmit) => void;
+    onSubmitApproval?: ChatPaneViewProps["onSubmitTerminalApproval"];
+  }
+): ChatWaitItem[] {
+  return items.filter((item) => {
+    if (
+      item.kind === "approval" ||
+      item.kind === "feedback-text" ||
+      item.kind === "human-task"
+    ) {
+      return Boolean(props.onSubmitApproval);
+    }
+    if (item.kind === "feedback") {
+      return Boolean(props.onSubmitAskUser);
+    }
+    return true;
+  });
+}
+
 function ChatPaneWaitStack(props: {
   plan?: PlanCardModel | null;
   proposals: AskUserProposal[];
+  approvals?: PlanCardTask[];
   onSubmitAskUser?: (input: ChatAskUserSubmit) => void;
   askUserSubmitting?: boolean;
   onSubmitApproval?: ChatPaneViewProps["onSubmitTerminalApproval"];
 }) {
-  const items = chatWaitStack({
-    plan: props.plan,
-    proposals: props.proposals
-  });
+  const items = filterAnswerableWaits(
+    chatWaitStack({
+      plan: props.plan,
+      proposals: props.proposals,
+      approvals: props.approvals
+    }),
+    props
+  );
   const [frontKey, setFrontKey] = useState<string | null>(null);
   if (items.length === 0) return null;
   const keys = items.map(waitItemKey);
@@ -225,19 +260,14 @@ function ChatPaneWaitStack(props: {
   const ordered = [...items.slice(selectedAt), ...items.slice(0, selectedAt)];
   const front = ordered[0]!;
   const behind = ordered.slice(1);
-  const waitingOnYou = items.some(
-    (item) => item.kind === "feedback" || item.kind === "feedback-text"
-  );
   return (
     <>
-      {waitingOnYou ? (
-        <div
-          role="status"
-          className="shrink-0 border-t bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
-        >
-          Waiting on you
-        </div>
-      ) : null}
+      <div
+        role="status"
+        className="shrink-0 border-t bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+      >
+        Waiting on you
+      </div>
       <div className="shrink-0 px-3 py-2">
         <div
           className="relative mx-auto w-full max-w-lg"
@@ -295,10 +325,33 @@ function renderWaitFace(
       />
     );
   }
-  if (!props.onSubmitApproval) return null;
   if (item.kind === "feedback-text") {
+    if (!props.onSubmitApproval) return null;
     return <PlanWaitReply task={item.task} onSubmit={props.onSubmitApproval} />;
   }
+  if (item.kind === "human-task") {
+    if (!props.onSubmitApproval) return null;
+    return (
+      <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
+        <p className="mb-1 text-xs font-medium text-foreground">
+          {item.task.description}
+        </p>
+        <HumanOutputForm
+          task={item.task}
+          onSubmit={(answer) =>
+            props.onSubmitApproval?.({
+              taskId: item.task.id,
+              decision: answer.decision,
+              ...(answer.payload !== undefined
+                ? { payload: answer.payload }
+                : {})
+            })
+          }
+        />
+      </div>
+    );
+  }
+  if (!props.onSubmitApproval) return null;
   return (
     <div className="rounded-lg border border-border bg-card p-3 shadow-sm">
       <ApprovalGateForm
@@ -313,46 +366,6 @@ function renderWaitFace(
         }
       />
     </div>
-  );
-}
-
-function PlanWaitReply(props: {
-  task: PlanCardTask;
-  onSubmit: (input: { taskId: string; text: string }) => void | Promise<void>;
-}) {
-  const [text, setText] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const prompt = waitPrompt(props.task);
-  return (
-    <form
-      className="space-y-2 rounded-lg border border-border bg-card p-3 shadow-sm"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const answer = text.trim();
-        if (!answer || submitting) return;
-        setSubmitting(true);
-        void Promise.resolve(
-          props.onSubmit({ taskId: props.task.id, text: answer })
-        ).finally(() => setSubmitting(false));
-      }}
-    >
-      <p className="text-xs text-muted-foreground">{prompt}</p>
-      <div className="flex gap-2">
-        <input
-          className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs"
-          value={text}
-          placeholder="Reply"
-          onChange={(event) => setText(event.target.value)}
-        />
-        <button
-          type="submit"
-          disabled={submitting || !text.trim()}
-          className="rounded border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
-        >
-          Send
-        </button>
-      </div>
-    </form>
   );
 }
 

@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   MAX_PLAN_SECTIONS,
   MAX_TASKS_PER_PLAN_VERSION,
+  MAX_TASK_SCHEMA_DEPTH,
   MAX_TASK_SCHEMA_DESCRIPTION_CHARS,
   MAX_TASK_SCHEMA_ENUM_VALUES,
   TASK_SCHEMA_FORMAT_VERSION
@@ -17,39 +18,71 @@ const taskSchemaType = z.enum([
   "null"
 ]);
 
-const taskSchemaNode: z.ZodType<unknown> = z.lazy(() =>
-  z
+const leafSchemaType = z.enum([
+  "string",
+  "number",
+  "integer",
+  "boolean",
+  "null"
+]);
+
+const schemaDesc = z.string().max(MAX_TASK_SCHEMA_DESCRIPTION_CHARS).optional();
+const schemaEnum = z
+  .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+  .max(MAX_TASK_SCHEMA_ENUM_VALUES)
+  .optional();
+
+function taskSchemaNodeAtDepth(depth: number): z.ZodType<unknown> {
+  if (depth >= MAX_TASK_SCHEMA_DEPTH) {
+    return z
+      .object({
+        type: leafSchemaType,
+        description: schemaDesc,
+        enum: schemaEnum
+      })
+      .strict()
+      .describe(
+        `Leaf schema at max depth ${MAX_TASK_SCHEMA_DEPTH}; no properties/items`
+      );
+  }
+  return z
     .object({
       type: taskSchemaType,
-      properties: z.record(z.string(), taskSchemaNode).optional(),
-      required: z.array(z.string()).optional(),
-      items: taskSchemaNode.optional(),
-      description: z.string().max(MAX_TASK_SCHEMA_DESCRIPTION_CHARS).optional(),
-      enum: z
-        .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
-        .max(MAX_TASK_SCHEMA_ENUM_VALUES)
+      properties: z
+        .record(z.string(), taskSchemaNodeAtDepth(depth + 1))
         .optional(),
+      required: z.array(z.string()).optional(),
+      items: taskSchemaNodeAtDepth(depth + 1).optional(),
+      description: schemaDesc,
+      enum: schemaEnum,
       additionalProperties: z.boolean().optional()
     })
     .strict()
-);
+    .describe(
+      `Schema node at depth ${depth} of ${MAX_TASK_SCHEMA_DEPTH} (root=1)`
+    );
+}
+
+const CONTRACT_SCHEMA_DESCRIBE = [
+  `Task I/O JSON Schema (schemaVersion ${TASK_SCHEMA_FORMAT_VERSION}).`,
+  `Hard budget: nesting depth ≤ ${MAX_TASK_SCHEMA_DEPTH} (root counts as 1), prefer flat string/number fields.`,
+  "Do not model CSV/JSON row records; pass file paths and counts instead.",
+  "Object schemas should set additionalProperties:false."
+].join(" ");
 
 const taskSchemaDocument = z
   .object({
     schemaVersion: z.literal(TASK_SCHEMA_FORMAT_VERSION),
     type: taskSchemaType,
-    properties: z.record(z.string(), taskSchemaNode).optional(),
+    properties: z.record(z.string(), taskSchemaNodeAtDepth(2)).optional(),
     required: z.array(z.string()).optional(),
-    items: taskSchemaNode.optional(),
-    description: z.string().max(MAX_TASK_SCHEMA_DESCRIPTION_CHARS).optional(),
-    enum: z
-      .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
-      .max(MAX_TASK_SCHEMA_ENUM_VALUES)
-      .optional(),
+    items: taskSchemaNodeAtDepth(2).optional(),
+    description: schemaDesc,
+    enum: schemaEnum,
     additionalProperties: z.boolean().optional()
   })
   .strict()
-  .describe("JSON Schema subset with schemaVersion 1");
+  .describe(CONTRACT_SCHEMA_DESCRIBE);
 
 const inputMappingSchema = z
   .object({
@@ -107,9 +140,8 @@ const taskDraftSchema = z.preprocess(
       .describe("True when safe to retry (read-only, compile, test)"),
     requiresApproval: z
       .boolean()
-      .default(false)
       .describe(
-        "True to pause before side effects (deploy, delete, migrate); keep executor agent/tool"
+        "Required boolean on every task: true to pause before side effects (deploy, delete, migrate, push), false otherwise; keep executor agent/tool"
       ),
     input: z
       .object({
@@ -120,14 +152,10 @@ const taskDraftSchema = z.preprocess(
       .describe("For executor=tool: { toolName, args }"),
     inputSchema: taskSchemaDocument
       .default(emptyTaskSchemaDefault)
-      .describe(
-        "Mandatory input contract; object schemas should set additionalProperties:false"
-      ),
+      .describe(CONTRACT_SCHEMA_DESCRIBE),
     outputSchema: taskSchemaDocument
       .default(emptyTaskSchemaDefault)
-      .describe(
-        "Mandatory output contract; agent/tool/human must satisfy this"
-      ),
+      .describe(CONTRACT_SCHEMA_DESCRIBE),
     rationale: z
       .string()
       .optional()

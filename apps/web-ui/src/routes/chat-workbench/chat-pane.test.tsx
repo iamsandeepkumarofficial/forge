@@ -30,8 +30,12 @@ vi.mock("./chat-message-list.js", () => ({
 }));
 vi.mock("./chat-pane-send.js", () => ({
   runChatSend: vi.fn(),
-  readAttachmentsAsText: async () => "",
   applyStreamToolEvent: (options: { prev: unknown[] }) => options.prev
+}));
+vi.mock("./chat-attachments.js", () => ({
+  readFilesAsAttachments: async () => [],
+  userPartsForSend: ({ text }: { text: string }) => [{ type: "text", text }],
+  extractMessageAttachments: () => []
 }));
 
 describe("ChatPane", () => {

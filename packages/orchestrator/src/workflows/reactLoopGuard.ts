@@ -8,11 +8,8 @@ import { FeedbackGate } from "./gates/feedbackGate.js";
 import { isToolCallApproved } from "./gates/toolApprovalGate.js";
 import { runGuardedTool, type ClassifyTerminalFn } from "./executors/tool.js";
 import type { TerminalGrants } from "./gates/terminalApproval.js";
-import {
-  chunkTurnId,
-  type ToolActs,
-  type ToolCallLike
-} from "./reactLoopTools.js";
+import { chunkTurnId } from "./reactLoopTools.js";
+import type { ToolActs, ToolCallLike } from "./reactLoopRun.js";
 
 type GuardedCall = {
   opts: {
@@ -26,6 +23,47 @@ type GuardedCall = {
   classifyTerminal?: ClassifyTerminalFn | ToolActs["classifyTerminal"];
   feedback: FeedbackGate;
 };
+
+function pausedToolStep(opts: {
+  tc: ToolCallLike;
+  wait: Extract<
+    Awaited<ReturnType<typeof runGuardedTool>>,
+    { status: "paused" }
+  >["wait"];
+}) {
+  const { tc, wait } = opts;
+  const waitPayload =
+    wait.kind === "waiting" &&
+    wait.waitReason?.payload &&
+    typeof wait.waitReason.payload === "object" &&
+    !Array.isArray(wait.waitReason.payload)
+      ? (wait.waitReason.payload as Record<string, unknown>)
+      : {};
+  const metadata: Record<string, unknown> = {
+    needsApproval: true,
+    toolName: tc.toolName,
+    args: tc.args,
+    ...(typeof waitPayload.command === "string"
+      ? { command: waitPayload.command }
+      : {}),
+    ...(typeof waitPayload.commandKey === "string"
+      ? { commandKey: waitPayload.commandKey }
+      : {})
+  };
+  return {
+    pauseForApproval: true,
+    pauseForUserInput: false,
+    ...(wait.kind === "waiting" ? { approvalWait: wait.waitReason } : {}),
+    part: {
+      type: "tool-result",
+      toolCallId: tc.toolCallId,
+      toolName: tc.toolName,
+      output: `Waiting for approval before ${tc.toolName} runs.`,
+      success: false,
+      metadata
+    }
+  };
+}
 
 export async function applyGuardedToolCall(input: GuardedCall): Promise<{
   part: Record<string, unknown>;
@@ -64,21 +102,7 @@ export async function applyGuardedToolCall(input: GuardedCall): Promise<{
     }
   }
   if (outcome.status === "paused") {
-    return {
-      pauseForApproval: true,
-      pauseForUserInput: false,
-      ...(outcome.wait.kind === "waiting"
-        ? { approvalWait: outcome.wait.waitReason }
-        : {}),
-      part: {
-        type: "tool-result",
-        toolCallId: tc.toolCallId,
-        toolName: tc.toolName,
-        output: `Waiting for approval before ${tc.toolName} runs.`,
-        success: false,
-        metadata: { needsApproval: true, toolName: tc.toolName, args: tc.args }
-      }
-    };
+    return pausedToolStep({ tc, wait: outcome.wait });
   }
   const result = outcome.result;
   const pause = userPauseFromResult({

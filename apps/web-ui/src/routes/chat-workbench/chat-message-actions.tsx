@@ -1,6 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Copy, GitBranch, Loader2, MoreHorizontal, Undo2 } from "lucide-react";
+import {
+  Copy,
+  GitBranch,
+  Loader2,
+  MoreHorizontal,
+  RotateCw,
+  Undo2
+} from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -52,10 +59,11 @@ export function MessageActionsRow(options: {
 
 export function AssistantMessageActions(options: {
   text: string;
+  onRetry?: () => void | Promise<void>;
   onBranch?: () => void | Promise<void>;
 }) {
-  const { text, onBranch } = options;
-  const [busy, setBusy] = useState(false);
+  const { text, onRetry, onBranch } = options;
+  const [busy, setBusy] = useState<"branch" | "retry" | null>(null);
   const hasText = Boolean(text.trim());
   const copy = () => {
     if (!hasText) return;
@@ -68,16 +76,32 @@ export function AssistantMessageActions(options: {
           <Copy className="size-3.5" />
         </MessageActionButton>
       ) : null}
+      {onRetry ? (
+        <MessageActionButton
+          label="Retry"
+          disabled={busy !== null}
+          onClick={() => {
+            setBusy("retry");
+            void Promise.resolve(onRetry()).finally(() => setBusy(null));
+          }}
+        >
+          {busy === "retry" ? (
+            <Loader2 className="size-3.5 animate-spin" />
+          ) : (
+            <RotateCw className="size-3.5" />
+          )}
+        </MessageActionButton>
+      ) : null}
       {onBranch ? (
         <MessageActionButton
           label="Branch chat"
-          disabled={busy}
+          disabled={busy !== null}
           onClick={() => {
-            setBusy(true);
-            void Promise.resolve(onBranch()).finally(() => setBusy(false));
+            setBusy("branch");
+            void Promise.resolve(onBranch()).finally(() => setBusy(null));
           }}
         >
-          {busy ? (
+          {busy === "branch" ? (
             <Loader2 className="size-3.5 animate-spin" />
           ) : (
             <GitBranch className="size-3.5" />
@@ -109,6 +133,33 @@ export function UserMessageUndoButton(options: { onUndo: () => void }) {
         <Undo2 className="size-3.5" />
       </MessageActionButton>
     </MessageActionsRow>
+  );
+}
+
+export function TranscriptAlerts(options: {
+  error: Error | null;
+  clearError: () => void;
+  pendingRevert: { messageId: string; text: string } | null;
+  onCancelRevert: () => void;
+  onConfirmRevert: () => void;
+}) {
+  return (
+    <>
+      {options.error ? (
+        <div className="flex items-center gap-2 text-xs text-destructive">
+          <span>{options.error.message}</span>
+          <button onClick={() => options.clearError()} className="underline">
+            dismiss
+          </button>
+        </div>
+      ) : null}
+      {options.pendingRevert ? (
+        <RevertChatDialog
+          onCancel={options.onCancelRevert}
+          onRevert={options.onConfirmRevert}
+        />
+      ) : null}
+    </>
   );
 }
 

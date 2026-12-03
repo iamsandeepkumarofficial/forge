@@ -11,24 +11,14 @@ import {
   mergeSessionMessagesForUi,
   type ToolPart
 } from "../../lib/tool-display.js";
+import type { ChatAttachedText } from "./chat-attachments.js";
 
-const N_40000 = 40000;
-
-export async function readAttachmentsAsText(files: File[]): Promise<string> {
-  if (files.length === 0) return "";
-  const parts: string[] = [];
-  for (const file of files) {
-    const text = await file.text().catch(() => "");
-    const clipped =
-      text.length > N_40000 ? `${text.slice(0, N_40000)}\n…[truncated]` : text;
-    parts.push(`Attached file: ${file.name}\n\`\`\`\n${clipped}\n\`\`\``);
-  }
-  return parts.join("\n\n");
-}
+export { readFilesAsAttachments } from "./chat-attachments.js";
 
 export async function runChatSend(options: {
   sessionId: string;
   text: string;
+  attachments?: ChatAttachedText[];
   provider: LlmProvider;
   model: string | undefined;
   mode: ChatMode;
@@ -39,10 +29,20 @@ export async function runChatSend(options: {
     payload: Record<string, unknown>;
   }) => void;
 }): Promise<UiChatMessage[]> {
-  const { sessionId, text, provider, model, mode, signal, onTurnId, onEvent } =
-    options;
+  const {
+    sessionId,
+    text,
+    attachments,
+    provider,
+    model,
+    mode,
+    signal,
+    onTurnId,
+    onEvent
+  } = options;
   const { turnId, streamUrl } = await startChatTurn(sessionId, {
     text,
+    ...(attachments?.length ? { attachments } : {}),
     provider,
     model,
     mode

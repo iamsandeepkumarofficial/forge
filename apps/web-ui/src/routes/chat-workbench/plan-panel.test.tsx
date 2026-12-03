@@ -94,4 +94,32 @@ describe("PlanChatSection", () => {
     render(<PlanChatSection plan={plan!} />);
     expect(screen.getByText("Building...")).toBeTruthy();
   });
+
+  it("hides Building when the turn is no longer executing", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Ship",
+      status: "waiting",
+      version: 1,
+      tasks: [{ id: "t1", description: "Approve", status: "waiting" }]
+    });
+    render(<PlanChatSection plan={plan!} isExecuting={false} />);
+    expect(screen.queryByText("Building...")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Build Now/ })).toBeNull();
+  });
+
+  it("shows Build Now again when rebuild is offered after a stale wait", () => {
+    const plan = planCardFromSnapshot({
+      goal: "Ship",
+      status: "waiting",
+      version: 1,
+      tasks: [{ id: "t1", description: "Approve", status: "waiting" }]
+    });
+    const onBuild = vi.fn();
+    render(
+      <PlanChatSection plan={plan!} onBuild={onBuild} isExecuting={false} />
+    );
+    expect(screen.queryByText("Building...")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Build Now/ }));
+    expect(onBuild).toHaveBeenCalled();
+  });
 });

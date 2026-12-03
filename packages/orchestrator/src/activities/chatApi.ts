@@ -5,6 +5,9 @@ import { env } from "../env.js";
 export { AGENT_TASK_STREAM_WORKFLOW_PREFIX };
 
 const N_15000 = 15000;
+const N_429 = 429;
+const CHUNK_RETRY_ATTEMPTS = 4;
+const CHUNK_RETRY_BASE_MS = 100;
 
 export async function withHeartbeats<T>(opts: {
   work: Promise<T>;
@@ -50,6 +53,29 @@ export async function api(
   return res;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function apiWithTransientRetry(
+  pathname: string,
+  init?: RequestInit
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= CHUNK_RETRY_ATTEMPTS; attempt += 1) {
+    try {
+      return await api(pathname, init);
+    } catch (err) {
+      lastError = err;
+      const message = err instanceof Error ? err.message : String(err);
+      const is429 = message.includes(`server ${N_429} on`);
+      if (!is429 || attempt >= CHUNK_RETRY_ATTEMPTS) throw err;
+      await sleep(CHUNK_RETRY_BASE_MS * 2 ** (attempt - 1));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
 export type StoredMessage = {
   id: string;
   role: string;
@@ -61,7 +87,7 @@ export async function appendChunk(opts: {
   eventType: string;
   payload: Record<string, unknown>;
 }): Promise<void> {
-  await api(`/internal/chat/turns/${opts.turnId}/chunks`, {
+  await apiWithTransientRetry(`/internal/chat/turns/${opts.turnId}/chunks`, {
     method: "POST",
     body: JSON.stringify({
       eventType: opts.eventType,

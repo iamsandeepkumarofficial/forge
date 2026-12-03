@@ -9,6 +9,7 @@ import {
   type WorkflowPlanDraft,
   type WorkflowTaskDraft
 } from "./types.js";
+import { deriveTaskPhase } from "./taskLifecycle.js";
 import { validateInputMappings } from "./schemas/check-compatibility.js";
 import { validateTaskSchema } from "./schemas/validate-schema.js";
 import { parsePlanSections, pushRootInputErrors } from "./planDraftParts.js";
@@ -85,12 +86,19 @@ export function topoSort(tasks: WorkflowTaskDraft[]): string[] | null {
 }
 
 export function readyTaskIds(
-  tasks: Array<{ id: string; dependencies?: string[]; status: string }>,
+  tasks: Array<{
+    id: string;
+    dependencies?: string[];
+    status: string;
+    attemptCount?: number;
+  }>,
   completed: Set<string>
 ): string[] {
   return tasks
-    .filter((t) => t.status === "pending")
-    .filter((t) => (t.dependencies ?? []).every((d) => completed.has(d)))
+    .filter((t) => {
+      const phase = deriveTaskPhase(t, completed);
+      return phase === "ready" || phase === "retry";
+    })
     .map((t) => t.id);
 }
 
@@ -223,6 +231,9 @@ function pushAcceptedTask(opts: {
       typeof opts.raw.idempotent === "boolean"
         ? opts.raw.idempotent
         : undefined,
+    ...(typeof opts.raw.requiresApproval === "boolean"
+      ? { requiresApproval: opts.raw.requiresApproval }
+      : {}),
     ...(isolation ? { isolation } : {}),
     ...(rationale ? { rationale } : {}),
     input: opts.raw.input,

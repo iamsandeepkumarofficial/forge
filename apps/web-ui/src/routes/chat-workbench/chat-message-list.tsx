@@ -21,6 +21,7 @@ export type ChatMessageListOptions = TranscriptBodyOptions & {
   plan?: PlanCardModel | null;
   onOpenPlan?: () => void;
   onBuildPlan?: () => void | Promise<void>;
+  planExecuting?: boolean;
 };
 
 function syncStickToBottom(
@@ -57,7 +58,8 @@ export function ChatMessageList(options: ChatMessageListOptions) {
     onRevertUserMessage,
     plan,
     onOpenPlan,
-    onBuildPlan
+    onBuildPlan,
+    planExecuting
   } = options;
   return (
     <div
@@ -91,6 +93,7 @@ export function ChatMessageList(options: ChatMessageListOptions) {
                 plan={plan}
                 onOpenInPanel={onOpenPlan}
                 onBuild={onBuildPlan}
+                isExecuting={planExecuting}
               />
             ) : null
           }
